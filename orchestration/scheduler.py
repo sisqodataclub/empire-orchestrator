@@ -5,6 +5,11 @@ from .scheduler_db import SchedulerDB
 
 MAX_CONCURRENT_MISSIONS = 3
 
+# How long a single SCRIPT task is allowed to run before we kill it.
+# Without this, a hung script blocks the scheduler thread forever.
+SCRIPT_TIMEOUT_SEC = 300
+
+
 class TaskScheduler:
     def __init__(self, db_path: str, thread_id: str = "scheduler"):
         self.db = SchedulerDB(db_path)
@@ -55,19 +60,49 @@ class TaskScheduler:
         self.db.mark_task_in_progress(task['id'])
         script_code = task.get('script_code')
         script_path = task.get('script_path')
-        result = None
         try:
             if script_code:
                 from gm import run_repl_code
                 result = run_repl_code(script_code)
+                # run_repl_code returns a string; it prefixes failures with
+                # "Error:" or appends "[ERROR] ..." for non-zero exits.
+                failed = result.startswith("Error:") or "[ERROR]" in result
+                if failed:
+                    raise Exception(result)
+
             elif script_path:
-                result = subprocess.getoutput(f"python {script_path}")
+                # List form — no shell, so a path containing spaces is
+                # passed as a single argv entry and works correctly.
+                # (The previous f"python {script_path}" form split on
+                # whitespace, so "Business operations/..." was treated as
+                # two arguments and the script was never found.)
+                proc = subprocess.run(
+                    ["python", script_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=SCRIPT_TIMEOUT_SEC,
+                )
+                stdout = (proc.stdout or "").strip()
+                stderr = (proc.stderr or "").strip()
+                result = "\n".join(p for p in (stdout, stderr) if p).strip() or "(no output)"
+
+                if proc.returncode != 0:
+                    raise Exception(
+                        f"Script exited {proc.returncode}: {result[:500]}"
+                    )
+
             else:
                 result = "Error: No script_code or script_path provided."
-            if "Error" in result or "Traceback" in result:
                 raise Exception(result)
+
             self.db.mark_task_completed(task['id'])
             print(f"✅ Script task #{task['id']} completed.", flush=True)
+
+        except subprocess.TimeoutExpired:
+            msg = f"Script timed out after {SCRIPT_TIMEOUT_SEC}s"
+            self.db.mark_task_failed(task['id'], msg)
+            print(f"❌ Script task #{task['id']} failed: {msg}", flush=True)
+
         except Exception as e:
             self.db.mark_task_failed(task['id'], str(e))
             print(f"❌ Script task #{task['id']} failed: {str(e)[:200]}", flush=True)

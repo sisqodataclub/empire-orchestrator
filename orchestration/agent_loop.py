@@ -65,6 +65,15 @@ Delegation dedup:
     and the CEO gets a system note. This is a second line of defence
     behind the conversation graph.
 
+Edit verification gate (workers):
+    Every file_manager write/patch/append a worker makes during a
+    turn is recorded in orchestration/police/edit_journal.py. While
+    that journal has unverified edits, SEND_REPLY is blocked. The
+    worker must call verify_diff() to see the unified diffs of its
+    own edits and clear the flag. This catches the failure mode where
+    an LLM uses a whole-file `write` and silently drops content the
+    task didn't ask it to touch.
+
 Reply contract:
     Every CEO SEND_REPLY to a user carries a machine-readable claim
     (claimed_actions + evidence_ids) validated against a turn ledger.
@@ -91,6 +100,7 @@ from typing import Any, Optional
 import empire_tools
 from orchestration import agents, inbox, messenger, conversations
 from orchestration import session_summary
+from orchestration.police import edit_journal
 from orchestration.turn_ledger import TurnLedger
 from orchestration.reply_contract import ClaimedAction, validate as validate_reply
 from orchestration.thinking import (
@@ -127,6 +137,10 @@ _TOOL_ARG_ALIASES: dict[str, dict[str, str]] = {
     "internet_search": {"raw_query": "query"},
     # Future renames go here: "tool_key": {"old_name": "new_name"},
 }
+
+# file_manager actions that mutate disk. Used by the edit journal to
+# decide whether to snapshot the file before the call.
+_EDIT_ACTIONS = frozenset({"write", "patch", "append"})
 
 _llm = None
 
@@ -406,6 +420,7 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
 
     messenger.set_context(agent_name, msg_id)
     empire_tools.set_log_context(agent_name)
+    edit_journal.begin_turn(agent_name)
 
     ledger = TurnLedger()
 
@@ -693,6 +708,29 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
                 tail += "\n\nSEND_REPLY needs a non-empty `body`."
                 continue
 
+            # ── EDIT VERIFICATION GATE ───────────────────────────────
+            # If this agent edited files this turn and hasn't reviewed
+            # the diffs via verify_diff(), block the reply.
+            if edit_journal.has_pending(agent_name):
+                paths = edit_journal.pending_paths(agent_name)
+                logger.warning(
+                    f"[{agent_name}] SEND_REPLY blocked — "
+                    f"{len(paths)} file(s) with unverified edits"
+                )
+                tail += (
+                    "\n\n[SYSTEM] SEND_REPLY BLOCKED — you have file "
+                    "edits this turn that you have not reviewed:\n"
+                    + "\n".join(f"  • {p}" for p in paths)
+                    + "\n\nCall `verify_diff()` to see the unified "
+                    "diffs. Read them carefully. If any change is NOT "
+                    "part of your task (deleted lines, reformatting, "
+                    "edits to unrelated parts of the file), fix it "
+                    "with file_manager first, then call verify_diff "
+                    "again. Only then can you SEND_REPLY."
+                )
+                continue
+            # ── END EDIT VERIFICATION GATE ───────────────────────────
+
             target = inbox.reply_target(agent_name, msg) or sender
 
             # Thinking-vs-reply consistency (soft, fires once)
@@ -866,6 +904,11 @@ def _run_tool(agent_name: str, tool_name: str, tool_args: dict) -> Any:
     The turn ledger is NOT updated here — the caller records after
     computing `is_error`, so `ok` reflects validation failures, not
     just exceptions.
+
+    For file_manager write/patch/append, the file is snapshotted
+    before the call and its post-call content recorded in the edit
+    journal. That journal powers the verify-before-report gate in
+    the SEND_REPLY branch above.
     """
     cfg = agents.get(agent_name) or {}
     key = (tool_name or "").lower().replace(" ", "_")
@@ -892,17 +935,60 @@ def _run_tool(agent_name: str, tool_name: str, tool_args: dict) -> Any:
     else:
         clean_args = tool_args
 
+    # ── Edit journal capture (file_manager only) ────────────────────
+    _snapshot_path = None
+    _snapshot_before = None
+    _snapshot_existed = False
+    _snapshot_action = ""
+
+    if key == "file_manager" and isinstance(clean_args, dict):
+        _action = str(clean_args.get("action", "")).lower()
+        _path = str(clean_args.get("path", ""))
+        if _action in _EDIT_ACTIONS and _path:
+            _snapshot_path = _path
+            _snapshot_action = _action
+            try:
+                with open(_path, "r", encoding="utf-8") as f:
+                    _snapshot_before = f.read()
+                _snapshot_existed = True
+            except FileNotFoundError:
+                _snapshot_before = ""
+                _snapshot_existed = False
+            except Exception:
+                # Non-fatal — skip the journal entry for this call.
+                _snapshot_path = None
+
     try:
         if hasattr(tool, "run"):
-            return tool.run(**clean_args)
-        if hasattr(tool, "func"):
-            return tool.func(**clean_args)
-        if callable(tool):
-            return tool(**clean_args)
-        return f"Tool '{tool_name}' is not callable."
+            result = tool.run(**clean_args)
+        elif hasattr(tool, "func"):
+            result = tool.func(**clean_args)
+        elif callable(tool):
+            result = tool(**clean_args)
+        else:
+            return f"Tool '{tool_name}' is not callable."
     except Exception as e:
         logger.exception(f"[{agent_name}] tool '{tool_name}' raised")
         return f"Tool '{tool_name}' raised: {e}"
+    finally:
+        # Record the edit if we have a snapshot. Runs on success and
+        # failure — the file may have changed even if the tool raised.
+        if _snapshot_path is not None:
+            try:
+                with open(_snapshot_path, "r", encoding="utf-8") as f:
+                    _after = f.read()
+            except Exception:
+                _after = ""
+            edit_journal.record(
+                agent_name=agent_name,
+                path=_snapshot_path,
+                action=_snapshot_action,
+                before=_snapshot_before or "",
+                after=_after,
+                existed_before=_snapshot_existed,
+            )
+
+    return result
 
 
 # ── Helpers ──────────────────────────────────────────────────────────

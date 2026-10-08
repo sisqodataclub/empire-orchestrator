@@ -2,17 +2,31 @@
 #
 # Gmail read/send/manage tools via IMAP + SMTP.
 #
-# Requires SMTP_EMAIL and SMTP_PASSWORD in .env (an App Password, not
-# the account password — create one at
-# https://myaccount.google.com/apppasswords).
+# Multi-account support
+# ─────────────────────
+# The DEFAULT account uses SMTP_EMAIL / SMTP_PASSWORD.
+#
+# Additional accounts are configured with MAIL_<ALIAS>_EMAIL and
+# MAIL_<ALIAS>_PASSWORD (alias is uppercased). Example:
+#
+#   MAIL_CLEAN_EMAIL=clean@ddeepcleaningservices.com
+#   MAIL_CLEAN_PASSWORD=xxxx xxxx xxxx xxxx
+#
+# Every tool accepts an optional `account` parameter:
+#   • account="clean"                        → alias lookup
+#   • account="clean@ddeepcleaningservices.com" → email lookup
+#   • account=""  (default)                  → SMTP_EMAIL
+#
+# Gmail "Send As" aliases — addresses verified on the DEFAULT account
+# that can send without their own password — are listed in
+# SMTP_SEND_AS as a comma-separated list. Passing one of those as
+# `account` authenticates as SMTP_EMAIL and sets From: to the alias.
 #
 # All functions use IMAP UIDs (stable across sessions) rather than
-# sequence numbers (which shift as messages arrive). read_latest_emails
-# returns the UID in each block so subsequent calls can pass it to
-# read_email, reply_to_email, mark_email_read, download_attachments,
-# delete_email, etc.
+# sequence numbers (which shift as messages arrive).
 #
 # Tools exposed (registry keys in gm.py):
+#   list_mail_accounts   → "List Mail Accounts"
 #   read_latest_emails   → "Read Gmail"
 #   read_email           → "Read Email"
 #   search_emails        → "Search Emails"
@@ -55,6 +69,115 @@ TRASH_FOLDER = "[Gmail]/Trash"
 
 
 # ──────────────────────────────────────────────────────────────────────
+# Account resolution
+# ──────────────────────────────────────────────────────────────────────
+class _MailAccount:
+    """Resolved credentials + From address for one account."""
+    __slots__ = ("login_email", "login_password", "from_email", "alias")
+
+    def __init__(self, login_email, login_password, from_email, alias):
+        self.login_email = login_email
+        self.login_password = login_password
+        self.from_email = from_email
+        self.alias = alias
+
+    def __repr__(self):
+        return f"<_MailAccount alias={self.alias!r} from={self.from_email!r}>"
+
+
+def _iter_env_accounts():
+    """
+    Yield (alias, email, password) for every MAIL_<ALIAS>_EMAIL /
+    MAIL_<ALIAS>_PASSWORD pair found in os.environ. Order is
+    alphabetical by alias for determinism.
+    """
+    seen_aliases = set()
+    for key in sorted(os.environ):
+        if not key.startswith("MAIL_") or not key.endswith("_EMAIL"):
+            continue
+        alias = key[len("MAIL_"):-len("_EMAIL")]
+        if not alias or alias in seen_aliases:
+            continue
+        seen_aliases.add(alias)
+        pw_key = f"MAIL_{alias}_PASSWORD"
+        pw = os.getenv(pw_key)
+        if not pw:
+            continue
+        yield alias.lower(), os.environ[key], pw
+
+
+def _send_as_aliases():
+    """Return the set of Send-As aliases (lowercased) from SMTP_SEND_AS."""
+    raw = os.getenv("SMTP_SEND_AS", "") or ""
+    return {a.strip().lower() for a in raw.split(",") if a.strip()}
+
+
+def _resolve_account(name: str = "") -> _MailAccount:
+    """
+    Resolve an `account` argument into a _MailAccount.
+
+    Rules, in order:
+      1. Empty/None → the default account (SMTP_EMAIL / SMTP_PASSWORD).
+      2. Alias with no '@' → look for MAIL_<ALIAS>_EMAIL.
+      3. Any value that matches an existing MAIL_*_EMAIL → that account.
+      4. Any value that matches SMTP_EMAIL → the default account,
+         with From: set to the value.
+      5. Any value in SMTP_SEND_AS → default login, From: set to value.
+
+    Raises ValueError with a helpful message if nothing matches.
+    """
+    raw = (name or "").strip()
+    lname = raw.lower()
+
+    # 1. Default
+    if not raw:
+        user = os.getenv("SMTP_EMAIL")
+        pwd = os.getenv("SMTP_PASSWORD")
+        if not user or not pwd:
+            raise ValueError(
+                "No SMTP_EMAIL / SMTP_PASSWORD configured and no "
+                "`account` argument given."
+            )
+        return _MailAccount(user, pwd, user, alias="default")
+
+    # 2. Bare alias — MAIL_<ALIAS>_EMAIL
+    if "@" not in raw:
+        prefix = f"MAIL_{lname.upper()}_"
+        user = os.getenv(prefix + "EMAIL")
+        pwd = os.getenv(prefix + "PASSWORD")
+        if user and pwd:
+            return _MailAccount(user, pwd, user, alias=lname)
+        # Fall through to the "unknown" error below.
+
+    # 3. Match against any MAIL_*_EMAIL
+    for alias, email_addr, pwd in _iter_env_accounts():
+        if email_addr.lower() == lname:
+            return _MailAccount(email_addr, pwd, email_addr, alias=alias)
+
+    # 4. Matches the default SMTP_EMAIL
+    default_user = os.getenv("SMTP_EMAIL")
+    default_pwd = os.getenv("SMTP_PASSWORD")
+    if default_user and default_pwd and default_user.lower() == lname:
+        return _MailAccount(default_user, default_pwd, default_user, alias="default")
+
+    # 5. Send-As alias on the default account
+    if lname in _send_as_aliases():
+        if not default_user or not default_pwd:
+            raise ValueError(
+                f"'{raw}' is listed in SMTP_SEND_AS but "
+                "SMTP_EMAIL / SMTP_PASSWORD are not set."
+            )
+        return _MailAccount(default_user, default_pwd, raw, alias=lname)
+
+    known = sorted({a for a, _, _ in _iter_env_accounts()})
+    raise ValueError(
+        f"Unknown mail account '{raw}'. "
+        f"Known aliases: {known or ['(none)']}. "
+        "Use list_mail_accounts to see the full list."
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────
 # Helpers
 # ──────────────────────────────────────────────────────────────────────
 def _log(tool_name: str, detail: str) -> None:
@@ -66,59 +189,53 @@ def _log(tool_name: str, detail: str) -> None:
         pass
 
 
-def _creds():
-    return os.getenv("SMTP_EMAIL"), os.getenv("SMTP_PASSWORD")
-
-
-def _imap():
+def _imap(account: str = ""):
     """
-    Return (mail, None) with a connected, authenticated IMAP4_SSL
-    session, or (None, error_string) on failure. Auth failures get
-    a distinct message from network failures so the agent can tell
-    the user which problem it is.
+    Return (mail, resolved_account, None) with a connected IMAP
+    session, or (None, None, error_string) on failure.
     """
-    user, pwd = _creds()
-    if not user or not pwd:
-        return None, "❌ Missing SMTP_EMAIL or SMTP_PASSWORD in .env."
+    try:
+        acct = _resolve_account(account)
+    except ValueError as e:
+        return None, None, f"❌ {e}"
 
     try:
         mail = imaplib.IMAP4_SSL(GMAIL_IMAP_HOST, timeout=IMAP_TIMEOUT)
-        mail.login(user, pwd)
-        return mail, None
+        mail.login(acct.login_email, acct.login_password)
+        return mail, acct, None
     except imaplib.IMAP4.error as e:
         msg = str(e)
         if "AUTHENTICATIONFAILED" in msg or "Invalid credentials" in msg:
-            return None, (
-                "❌ Gmail authentication failed. The app password is "
-                "wrong or revoked. Regenerate it at "
+            return None, None, (
+                f"❌ Gmail authentication failed for {acct.login_email}. "
+                "The app password is wrong or revoked. Regenerate at "
                 "https://myaccount.google.com/apppasswords and update "
-                "SMTP_PASSWORD in .env."
+                "the corresponding env var."
             )
-        return None, f"❌ Gmail IMAP error: {e}"
+        return None, None, f"❌ Gmail IMAP error: {e}"
     except Exception as e:
-        return None, f"❌ Gmail IMAP connection failed: {e}"
+        return None, None, f"❌ Gmail IMAP connection failed: {e}"
 
 
-def _smtp():
+def _smtp(account: str = ""):
     """
-    Return (server, user, None) with a connected, authenticated SMTP
+    Return (server, resolved_account, None) with a connected SMTP
     session, or (None, None, error_string).
     """
-    user, pwd = _creds()
-    if not user or not pwd:
-        return None, None, "❌ Missing SMTP_EMAIL or SMTP_PASSWORD in .env."
+    try:
+        acct = _resolve_account(account)
+    except ValueError as e:
+        return None, None, f"❌ {e}"
 
     try:
         server = smtplib.SMTP(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, timeout=SMTP_TIMEOUT)
         server.starttls()
-        server.login(user, pwd)
-        return server, user, None
+        server.login(acct.login_email, acct.login_password)
+        return server, acct, None
     except smtplib.SMTPAuthenticationError:
         return None, None, (
-            "❌ Gmail authentication failed. The app password is wrong "
-            "or revoked. Regenerate it at "
-            "https://myaccount.google.com/apppasswords and update "
-            "SMTP_PASSWORD in .env."
+            f"❌ Gmail authentication failed for {acct.login_email}. "
+            "The app password is wrong or revoked."
         )
     except Exception as e:
         return None, None, f"❌ Gmail SMTP connection failed: {e}"
@@ -142,23 +259,15 @@ def _decode_header(raw: str) -> str:
 
 
 def _html_to_text(html: str) -> str:
-    """
-    Convert HTML to readable plain text using BeautifulSoup.
-
-    Removes script/style/nav/footer/header blocks. Preserves some
-    paragraph and line-break structure so the output is readable.
-    """
+    """Convert HTML to readable plain text using BeautifulSoup."""
     try:
         soup = BeautifulSoup(html, "html.parser")
     except Exception:
-        # Crude regex strip if bs4 fails for any reason.
         return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()
 
     for junk in soup(["script", "style", "nav", "footer", "header", "noscript"]):
         junk.decompose()
 
-    # Convert <br> and block boundaries into newlines so the output
-    # has paragraph structure, not one wall of text.
     for br in soup.find_all("br"):
         br.replace_with("\n")
     for block in soup.find_all(
@@ -173,14 +282,7 @@ def _html_to_text(html: str) -> str:
 
 
 def _extract_body(msg) -> str:
-    """
-    Return the best-effort plain-text body of an email.
-
-    Strategy:
-      1. If there's a text/plain part, use it.
-      2. Otherwise convert text/html to readable text.
-      3. Walk nested multipart structures, honouring the charset.
-    """
+    """Return the best-effort plain-text body of an email."""
     plain, html = "", ""
 
     for part in msg.walk():
@@ -213,7 +315,6 @@ def _extract_body(msg) -> str:
     if html.strip():
         return _html_to_text(html)
 
-    # Not multipart — decode the top level directly.
     if not msg.is_multipart():
         try:
             payload = msg.get_payload(decode=True)
@@ -250,10 +351,7 @@ def _safe_filename(name: str) -> str:
 
 
 def _attach_file(msg: MIMEMultipart, path: str) -> bool:
-    """
-    Attach a local file to a MIMEMultipart message.
-    Returns True on success, False if the file doesn't exist.
-    """
+    """Attach a local file to a MIMEMultipart message."""
     if not os.path.isfile(path):
         return False
     ctype, _ = mimetypes.guess_type(path)
@@ -271,10 +369,7 @@ def _attach_file(msg: MIMEMultipart, path: str) -> bool:
 
 
 def _move_uid(mail, uid: str, folder: str) -> tuple:
-    """
-    Copy `uid` to `folder` then expunge from the currently selected
-    folder. Returns (ok, error_message).
-    """
+    """Copy `uid` to `folder` then expunge from the current folder."""
     status, _ = mail.uid("COPY", str(uid).strip(), folder)
     if status != "OK":
         return False, f"Could not copy UID {uid} to '{folder}'."
@@ -284,22 +379,73 @@ def _move_uid(mail, uid: str, folder: str) -> tuple:
 
 
 # ──────────────────────────────────────────────────────────────────────
+# 📇 LIST MAIL ACCOUNTS
+# ──────────────────────────────────────────────────────────────────────
+@tool("List Mail Accounts")
+def list_mail_accounts():
+    """
+    List every configured mail account.
+
+    Returns the default account, any MAIL_<ALIAS>_EMAIL accounts, and
+    any Send-As aliases listed in SMTP_SEND_AS. Use the alias (or the
+    full address) as the `account` argument on any other mail tool.
+
+    Passwords are never shown.
+    """
+    _log("List Mail Accounts", "")
+
+    lines = []
+
+    default_email = os.getenv("SMTP_EMAIL")
+    if default_email:
+        lines.append(f"  • default → {default_email}")
+
+    for alias, email_addr, _pwd in _iter_env_accounts():
+        lines.append(f"  • {alias} → {email_addr}")
+
+    send_as = _send_as_aliases()
+    if send_as:
+        default_label = default_email or "(SMTP_EMAIL not set)"
+        for addr in sorted(send_as):
+            lines.append(f"  • {addr} → (Send-As alias on {default_label})")
+
+    if not lines:
+        return (
+            "❌ No mail accounts configured. "
+            "Set SMTP_EMAIL / SMTP_PASSWORD in .env, or add "
+            "MAIL_<ALIAS>_EMAIL / MAIL_<ALIAS>_PASSWORD pairs."
+        )
+
+    return "📇 Configured mail accounts:\n" + "\n".join(lines)
+
+
+# ──────────────────────────────────────────────────────────────────────
 # 📧 READ LATEST EMAILS
 # ──────────────────────────────────────────────────────────────────────
 @tool("Read Gmail")
-def read_latest_emails(search_keyword: str = "ALL", limit: int = 5):
+def read_latest_emails(
+    search_keyword: str = "ALL",
+    limit: int = 5,
+    account: str = "",
+):
     """
     Reads the latest emails from Gmail using IMAP.
-    Use search_keyword to filter (e.g., 'Indeed', 'Password',
-    'from:hr@company.com').
+
+    Args:
+      search_keyword: Filter (e.g. 'Indeed', 'Password',
+                      'from:hr@company.com'). Default 'ALL'.
+      limit:          Max results (default 5).
+      account:        Which mailbox to read. Leave empty for the
+                      default account. Use an alias from
+                      list_mail_accounts, or a full email address.
+
     Each result block includes a UID — pass that UID to read_email,
     reply_to_email, mark_email_read, download_attachments, or
     move_email_to_folder.
-    Requires SMTP_EMAIL and SMTP_PASSWORD in .env.
     """
-    _log("Read Gmail", f"Keyword: {search_keyword} | Limit: {limit}")
+    _log("Read Gmail", f"Keyword: {search_keyword} | Limit: {limit} | Account: {account or 'default'}")
 
-    mail, err = _imap()
+    mail, acct, err = _imap(account)
     if err:
         return err
 
@@ -311,7 +457,7 @@ def read_latest_emails(search_keyword: str = "ALL", limit: int = 5):
         status, data = mail.uid("SEARCH", None, criteria)
         if status != "OK" or not data[0]:
             mail.logout()
-            return f"📭 No emails found matching '{search_keyword}'."
+            return f"📭 No emails found matching '{search_keyword}' in {acct.from_email}."
 
         uids = data[0].split()[-limit:]
         blocks = []
@@ -346,20 +492,20 @@ def read_latest_emails(search_keyword: str = "ALL", limit: int = 5):
 
 
 # ──────────────────────────────────────────────────────────────────────
-# 📖 READ ONE EMAIL (full body + attachments list)
+# 📖 READ ONE EMAIL
 # ──────────────────────────────────────────────────────────────────────
 @tool("Read Email")
-def read_email(uid: str):
+def read_email(uid: str, account: str = ""):
     """
     Read the full body of one email by UID.
-    UID comes from read_latest_emails or search_emails output.
 
     Args:
-      uid: The email UID as a string (e.g. '42').
+      uid:     The email UID (from read_latest_emails or search_emails).
+      account: Which mailbox. Empty = default.
     """
-    _log("Read Email", f"UID: {uid}")
+    _log("Read Email", f"UID: {uid} | Account: {account or 'default'}")
 
-    mail, err = _imap()
+    mail, acct, err = _imap(account)
     if err:
         return err
 
@@ -414,7 +560,7 @@ def read_email(uid: str):
 
 
 # ──────────────────────────────────────────────────────────────────────
-# 🔎 SEARCH EMAILS (structured)
+# 🔎 SEARCH EMAILS
 # ──────────────────────────────────────────────────────────────────────
 @tool("Search Emails")
 def search_emails(
@@ -424,24 +570,25 @@ def search_emails(
     before: str = "",
     unread_only: bool = False,
     limit: int = 10,
+    account: str = "",
 ):
     """
     Structured IMAP search across the inbox.
 
     Args:
-      from_:       Sender substring (e.g. 'hetzner', 'hr@company.com').
+      from_:       Sender substring.
       subject:     Subject substring.
-      since:       Date filter 'DD-Mon-YYYY' (e.g. '01-Jan-2026').
+      since:       Date filter 'DD-Mon-YYYY'.
       before:      Date filter 'DD-Mon-YYYY'.
-      unread_only: If true, only unread messages.
+      unread_only: Only unread.
       limit:       Max results (default 10).
-
-    Returns the same UID-bearing blocks as read_latest_emails.
+      account:     Which mailbox. Empty = default.
     """
     _log("Search Emails", f"from={from_} subj={subject} since={since} "
-                          f"before={before} unread={unread_only}")
+                          f"before={before} unread={unread_only} "
+                          f"account={account or 'default'}")
 
-    mail, err = _imap()
+    mail, acct, err = _imap(account)
     if err:
         return err
 
@@ -458,7 +605,7 @@ def search_emails(
         status, data = mail.uid("SEARCH", None, criteria)
         if status != "OK" or not data[0]:
             mail.logout()
-            return f"📭 No emails matched: {criteria}"
+            return f"📭 No emails matched: {criteria} in {acct.from_email}"
 
         uids = data[0].split()[-limit:]
         blocks = []
@@ -494,25 +641,18 @@ def search_emails(
 # 📥 DOWNLOAD ATTACHMENTS
 # ──────────────────────────────────────────────────────────────────────
 @tool("Download Attachments")
-def download_attachments(uid: str, dest_dir: str = "downloads"):
+def download_attachments(uid: str, dest_dir: str = "downloads", account: str = ""):
     """
-    Download every attachment from the email with the given UID to
-    disk. Returns the full paths of the files written.
-
-    After downloading, use file_manager(action="read", path="...")
-    to read text-based files (txt, csv, md, json). For PDFs or
-    spreadsheets, tell the user the file has been saved and where —
-    these cannot be read by the file tool.
+    Download every attachment from the email with the given UID to disk.
 
     Args:
-      uid:      UID of the email. Get it from read_latest_emails or
-                search_emails output.
-      dest_dir: Directory to save into, relative to the workspace
-                root. Defaults to 'downloads/'. Created if missing.
+      uid:      UID of the email.
+      dest_dir: Directory to save into, relative to the workspace root.
+      account:  Which mailbox. Empty = default.
     """
-    _log("Download Attachments", f"UID: {uid} | dest={dest_dir}")
+    _log("Download Attachments", f"UID: {uid} | dest={dest_dir} | Account: {account or 'default'}")
 
-    mail, err = _imap()
+    mail, acct, err = _imap(account)
     if err:
         return err
 
@@ -536,7 +676,6 @@ def download_attachments(uid: str, dest_dir: str = "downloads"):
         if not attachments:
             return f"📭 UID {uid} has no attachments."
 
-        # Resolve dest_dir against the workspace root (cwd).
         target_dir = dest_dir
         if not os.path.isabs(target_dir):
             target_dir = os.path.join(os.getcwd(), target_dir)
@@ -546,7 +685,6 @@ def download_attachments(uid: str, dest_dir: str = "downloads"):
         for fname, data, _ctype in attachments:
             safe = _safe_filename(fname)
             path = os.path.join(target_dir, safe)
-            # If a file with that name already exists, add a numeric suffix.
             base, ext = os.path.splitext(path)
             n = 1
             while os.path.exists(path):
@@ -562,8 +700,7 @@ def download_attachments(uid: str, dest_dir: str = "downloads"):
         lines.append(
             "\nUse file_manager(action=\"read\", path=\"...\") to read "
             "text-based files. PDFs and spreadsheets cannot be read "
-            "by the file tool — tell the user the file is saved and "
-            "where."
+            "by the file tool."
         )
         return "\n".join(lines)
 
@@ -572,7 +709,7 @@ def download_attachments(uid: str, dest_dir: str = "downloads"):
 
 
 # ──────────────────────────────────────────────────────────────────────
-# 📤 SEND EMAIL (with optional attachments, CC, BCC, HTML)
+# 📤 SEND EMAIL
 # ──────────────────────────────────────────────────────────────────────
 @tool("Send Gmail")
 def send_email(
@@ -583,6 +720,7 @@ def send_email(
     cc: list = None,
     bcc: list = None,
     html: bool = False,
+    account: str = "",
 ):
     """
     Sends an email using Gmail SMTP.
@@ -591,27 +729,25 @@ def send_email(
       to_email:    Recipient address.
       subject:     Subject line.
       body:        Email body. If html=True, may contain HTML.
-      attachments: Optional list of local file paths to attach.
-                   Paths are resolved against the workspace root.
+      attachments: Optional list of local file paths.
       cc:          Optional list of CC recipients.
-      bcc:         Optional list of BCC recipients (not shown in
-                   headers, but the message is delivered to them).
-      html:        If true, send the body as HTML. Default false
-                   sends plain text.
-
-    Requires SMTP_EMAIL and SMTP_PASSWORD in .env.
+      bcc:         Optional list of BCC recipients.
+      html:        Send as HTML if true.
+      account:     Which account to send as. Empty = default.
+                   Use an alias from list_mail_accounts, a full
+                   email address from MAIL_<ALIAS>_EMAIL, or a
+                   Send-As alias listed in SMTP_SEND_AS.
     """
     _log("Send Gmail", f"To: {to_email} | Subject: {subject} "
-                       f"| CC: {cc or []} | BCC: {bcc or []} "
-                       f"| Attachments: {attachments or []}")
+                       f"| account={account or 'default'}")
 
-    server, user, err = _smtp()
+    server, acct, err = _smtp(account)
     if err:
         return err
 
     try:
         msg = MIMEMultipart()
-        msg["From"]    = user
+        msg["From"]    = acct.from_email
         msg["To"]      = to_email
         msg["Subject"] = subject
         msg["Date"]    = formatdate(localtime=True)
@@ -629,13 +765,11 @@ def send_email(
             else:
                 missing.append(path)
 
-        # BCC is deliberately not in headers — pass to send_message
-        # explicitly so the envelope reaches those addresses.
         envelope = [to_email] + list(cc or []) + list(bcc or [])
         server.send_message(msg, to_addrs=envelope)
         server.quit()
 
-        result = f"✅ Email sent to {to_email} — subject '{subject}'"
+        result = f"✅ Email sent to {to_email} — subject '{subject}'\n   From: {acct.from_email}"
         if cc:
             result += f"\n   CC: {', '.join(cc)}"
         if bcc:
@@ -647,11 +781,15 @@ def send_email(
         return result
 
     except Exception as e:
+        try:
+            server.quit()
+        except Exception:
+            pass
         return f"❌ Gmail SMTP Error: {e}"
 
 
 # ──────────────────────────────────────────────────────────────────────
-# ↩️  REPLY TO EMAIL (in-thread, optional attachments)
+# ↩️  REPLY TO EMAIL
 # ──────────────────────────────────────────────────────────────────────
 @tool("Reply To Email")
 def reply_to_email(
@@ -659,29 +797,31 @@ def reply_to_email(
     body: str,
     reply_all: bool = False,
     attachments: list = None,
+    account: str = "",
 ):
     """
     Reply to an existing email, keeping the thread intact.
-    Sets In-Reply-To and References headers so Gmail threads the reply.
 
     Args:
       uid:         UID of the email being replied to.
       body:        Plain-text reply body.
-      reply_all:   If true, include every original To/Cc recipient
-                   (minus self).
+      reply_all:   Include every original To/Cc recipient (minus self).
       attachments: Optional list of local file paths to attach.
-
-    Requires SMTP_EMAIL and SMTP_PASSWORD in .env.
+      account:     Which account to reply as. Empty = default.
     """
-    _log("Reply To Email", f"UID: {uid} | reply_all={reply_all} "
-                           f"| Attachments: {attachments or []}")
+    _log("Reply To Email", f"UID: {uid} reply_all={reply_all} "
+                           f"account={account or 'default'}")
 
-    server, user, err = _smtp()
+    server, acct, err = _smtp(account)
     if err:
         return err
 
-    mail, err = _imap()
+    mail, _, err = _imap(account)
     if err:
+        try:
+            server.quit()
+        except Exception:
+            pass
         return err
 
     try:
@@ -715,15 +855,15 @@ def reply_to_email(
             for hdr in ("To", "Cc"):
                 for addr in (_decode_header(original.get(hdr, "") or "")).split(","):
                     a = parseaddr(addr.strip())[1]
-                    if a and a != user and a not in to_addrs:
+                    if a and a != acct.from_email and a not in to_addrs:
                         to_addrs.append(a)
 
         subject = orig_subject if orig_subject.lower().startswith("re:") \
                   else f"Re: {orig_subject}"
 
         msg = MIMEMultipart()
-        msg["From"]    = user
-        msg["To"]      = ", ".join(to_addrs) if to_addrs else user
+        msg["From"]    = acct.from_email
+        msg["To"]      = ", ".join(to_addrs) if to_addrs else acct.from_email
         msg["Subject"] = subject
         msg["Date"]    = formatdate(localtime=True)
         msg["Message-ID"] = make_msgid()
@@ -743,8 +883,8 @@ def reply_to_email(
         server.quit()
 
         result = (
-            f"✅ Reply sent to {', '.join(to_addrs) or user} "
-            f"(subject '{subject}')"
+            f"✅ Reply sent to {', '.join(to_addrs) or acct.from_email} "
+            f"(subject '{subject}')\n   From: {acct.from_email}"
         )
         if attached:
             result += f"\n   Attached: {', '.join(attached)}"
@@ -764,7 +904,7 @@ def reply_to_email(
 # ➡️  FORWARD EMAIL
 # ──────────────────────────────────────────────────────────────────────
 @tool("Forward Email")
-def forward_email(uid: str, to_email: str, note: str = ""):
+def forward_email(uid: str, to_email: str, note: str = "", account: str = ""):
     """
     Forward an email to a new recipient.
 
@@ -772,17 +912,20 @@ def forward_email(uid: str, to_email: str, note: str = ""):
       uid:      UID of the email being forwarded.
       to_email: Recipient address.
       note:     Optional note to prepend above the forwarded content.
-
-    Requires SMTP_EMAIL and SMTP_PASSWORD in .env.
+      account:  Which account to forward as. Empty = default.
     """
-    _log("Forward Email", f"UID: {uid} → {to_email}")
+    _log("Forward Email", f"UID: {uid} → {to_email} account={account or 'default'}")
 
-    server, user, err = _smtp()
+    server, acct, err = _smtp(account)
     if err:
         return err
 
-    mail, err = _imap()
+    mail, _, err = _imap(account)
     if err:
+        try:
+            server.quit()
+        except Exception:
+            pass
         return err
 
     try:
@@ -821,7 +964,7 @@ def forward_email(uid: str, to_email: str, note: str = ""):
         )
 
         msg = MIMEMultipart()
-        msg["From"]    = user
+        msg["From"]    = acct.from_email
         msg["To"]      = to_email
         msg["Subject"] = subject
         msg["Date"]    = formatdate(localtime=True)
@@ -831,7 +974,7 @@ def forward_email(uid: str, to_email: str, note: str = ""):
         server.send_message(msg)
         server.quit()
 
-        return f"✅ Forwarded UID {uid} to {to_email}"
+        return f"✅ Forwarded UID {uid} to {to_email} from {acct.from_email}"
 
     except Exception as e:
         try:
@@ -842,18 +985,17 @@ def forward_email(uid: str, to_email: str, note: str = ""):
 
 
 # ──────────────────────────────────────────────────────────────────────
-# 🗂️  LIST FOLDERS (Gmail labels)
+# 🗂️  LIST FOLDERS
 # ──────────────────────────────────────────────────────────────────────
 @tool("List Gmail Folders")
-def list_gmail_folders():
+def list_gmail_folders(account: str = ""):
     """
-    List IMAP folders (Gmail labels). Includes special folders like
-    '[Gmail]/All Mail', '[Gmail]/Trash', '[Gmail]/Spam', '[Gmail]/Sent Mail',
-    plus any custom labels.
+    List IMAP folders (Gmail labels) for the given account.
+    Empty `account` uses the default.
     """
-    _log("List Gmail Folders", "")
+    _log("List Gmail Folders", f"Account: {account or 'default'}")
 
-    mail, err = _imap()
+    mail, _, err = _imap(account)
     if err:
         return err
 
@@ -871,7 +1013,6 @@ def list_gmail_folders():
                 text = raw.decode(errors="replace")
             except Exception:
                 text = str(raw)
-            # Format is: (\HasNoChildren) "/" "Folder/Name"
             parts = text.rsplit('"', 2)
             name = parts[1] if len(parts) >= 2 else text
             lines.append(f"  • {name}")
@@ -885,10 +1026,10 @@ def list_gmail_folders():
 # ✅ MARK READ / UNREAD
 # ──────────────────────────────────────────────────────────────────────
 @tool("Mark Email Read")
-def mark_email_read(uid: str):
-    """Mark an email as read by UID."""
-    _log("Mark Email Read", f"UID: {uid}")
-    mail, err = _imap()
+def mark_email_read(uid: str, account: str = ""):
+    """Mark an email as read by UID. Empty `account` = default."""
+    _log("Mark Email Read", f"UID: {uid} account={account or 'default'}")
+    mail, _, err = _imap(account)
     if err:
         return err
     try:
@@ -905,10 +1046,10 @@ def mark_email_read(uid: str):
 
 
 @tool("Mark Email Unread")
-def mark_email_unread(uid: str):
-    """Mark an email as unread by UID."""
-    _log("Mark Email Unread", f"UID: {uid}")
-    mail, err = _imap()
+def mark_email_unread(uid: str, account: str = ""):
+    """Mark an email as unread by UID. Empty `account` = default."""
+    _log("Mark Email Unread", f"UID: {uid} account={account or 'default'}")
+    mail, _, err = _imap(account)
     if err:
         return err
     try:
@@ -925,30 +1066,24 @@ def mark_email_unread(uid: str):
 
 
 # ──────────────────────────────────────────────────────────────────────
-# 📦 MOVE EMAIL TO FOLDER (archive, trash, custom label)
+# 📦 MOVE EMAIL TO FOLDER
 # ──────────────────────────────────────────────────────────────────────
 @tool("Move Email To Folder")
-def move_email_to_folder(uid: str, folder: str):
+def move_email_to_folder(uid: str, folder: str, account: str = ""):
     """
     Move an email to a folder / apply a Gmail label.
 
     Common folders:
-      '[Gmail]/All Mail' — archive (removes from Inbox, keeps in All Mail)
+      '[Gmail]/All Mail' — archive
       '[Gmail]/Trash'    — delete
-      '[Gmail]/Spam'     — mark as spam
+      '[Gmail]/Spam'     — spam
       Any custom label   — e.g. 'Work', 'Receipts'
 
-    Args:
-      uid:    UID of the email to move.
-      folder: Target folder or label name.
-
-    Uses IMAP COPY + delete-from-source so it works on both Gmail and
-    standard IMAP servers. For Gmail specifically this is equivalent
-    to applying the target label and removing the Inbox label.
+    Empty `account` = default.
     """
-    _log("Move Email To Folder", f"UID: {uid} → {folder}")
+    _log("Move Email To Folder", f"UID: {uid} → {folder} account={account or 'default'}")
 
-    mail, err = _imap()
+    mail, _, err = _imap(account)
     if err:
         return err
 
@@ -968,22 +1103,17 @@ def move_email_to_folder(uid: str, folder: str):
 
 
 # ──────────────────────────────────────────────────────────────────────
-# 🗑️  DELETE EMAIL (shortcut to Trash)
+# 🗑️  DELETE EMAIL
 # ──────────────────────────────────────────────────────────────────────
 @tool("Delete Email")
-def delete_email(uid: str):
+def delete_email(uid: str, account: str = ""):
     """
     Delete an email by moving it to [Gmail]/Trash.
-
-    Gmail auto-empties Trash after 30 days. To archive instead of
-    delete, use move_email_to_folder with '[Gmail]/All Mail'.
-
-    Args:
-      uid: UID of the email to delete.
+    Empty `account` = default.
     """
-    _log("Delete Email", f"UID: {uid}")
+    _log("Delete Email", f"UID: {uid} account={account or 'default'}")
 
-    mail, err = _imap()
+    mail, _, err = _imap(account)
     if err:
         return err
 
@@ -1003,15 +1133,14 @@ def delete_email(uid: str):
 # 📬 UNREAD COUNT
 # ──────────────────────────────────────────────────────────────────────
 @tool("Unread Count")
-def unread_count():
+def unread_count(account: str = ""):
     """
     Return the number of unread messages in the inbox.
-    Use this for a quick status check — 'do I have any new emails?' —
-    without fetching message bodies.
+    Empty `account` = default.
     """
-    _log("Unread Count", "")
+    _log("Unread Count", f"Account: {account or 'default'}")
 
-    mail, err = _imap()
+    mail, acct, err = _imap(account)
     if err:
         return err
 
@@ -1024,8 +1153,8 @@ def unread_count():
         uids = (data[0].split() if data and data[0] else [])
         n = len(uids)
         if n == 0:
-            return "📭 No unread messages."
-        return f"📬 {n} unread message{'s' if n != 1 else ''} in the inbox."
+            return f"📭 No unread messages in {acct.from_email}."
+        return f"📬 {n} unread message{'s' if n != 1 else ''} in {acct.from_email}."
 
     except Exception as e:
         return f"❌ Unread Count Error: {e}"

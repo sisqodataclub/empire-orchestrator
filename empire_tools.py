@@ -1304,6 +1304,7 @@ EmpireTools.list_empire_tools = staticmethod(list_empire_tools)
 # GMAIL TOOLS
 # ==============================================================================
 from tools.gmail_tools import (
+    list_mail_accounts,
     read_latest_emails,
     read_email,
     search_emails,
@@ -1318,7 +1319,7 @@ from tools.gmail_tools import (
     delete_email,
     unread_count,
 )
-
+EmpireTools.list_mail_accounts    = staticmethod(list_mail_accounts)
 EmpireTools.read_latest_emails   = staticmethod(read_latest_emails)
 EmpireTools.read_email           = staticmethod(read_email)
 EmpireTools.search_emails        = staticmethod(search_emails)

@@ -17,6 +17,8 @@
 #   orchestration/inbox.py        — thin helpers over InboxDB
 #   orchestration/inbox_db.py     — the SQLite table
 #   orchestration/dynamic_tools.py — staging/active/rejected/archived loader
+#   orchestration/police/         — oversight guards (edit_journal, verify_diff)
+#   orchestration/scheduler.py    — the real scheduler daemon
 #   ceo_prompter.py               — build_ceo_prompt + build_worker_prompt
 #
 # This file only wires them together and exposes the entry points that
@@ -140,6 +142,12 @@ except Exception as e:
 # EmpireTools — they live in the orchestration package.
 _all_tools += messenger.MESSENGER_TOOLS
 
+# Oversight tools — verify_diff from the police package. Workers must
+# call verify_diff before SEND_REPLY when they've made any file edit
+# this turn (edit_journal gate in agent_loop).
+from orchestration.police import EDIT_JOURNAL_TOOLS
+_all_tools += EDIT_JOURNAL_TOOLS
+
 # Public alias kept for anything that imports it from gm.
 all_empire_tools = _all_tools
 
@@ -241,13 +249,56 @@ class _NullManager:
     def trigger_dream_state(self): pass
 
 
+# ── Real TaskScheduler wiring ────────────────────────────────────────
+# The real scheduler daemon polls ai_civilization/scheduler.db for due
+# tasks and executes them (SCRIPT / AGENT_WAKE / NOTIFY_USER / CEO_WAKE).
+# It must be running for scheduled tasks to fire — the old _NullScheduler
+# was a no-op placeholder that silently dropped every scheduled task.
+#
+# Both the import block and the start call are wrapped in try/except so a
+# broken scheduler can never crash the worker at import time. If either
+# fails, we fall back to the no-op scheduler and log the reason. The
+# alternative — letting an exception escape — puts the whole bot into a
+# restart loop where `import gm` fails every ~30 seconds.
+try:
+    from orchestration.scheduler_db import SchedulerDB
+    from orchestration.scheduler import TaskScheduler
+    from tools.scheduler_tools import set_scheduler_db
+
+    SCHEDULER_DB_PATH = os.path.join(CIVILIZATION_DIR, "scheduler.db")
+    _scheduler_db = SchedulerDB(SCHEDULER_DB_PATH)
+    set_scheduler_db(_scheduler_db)
+except Exception:
+    logger.exception(
+        "scheduler wiring failed to import — falling back to no-op scheduler"
+    )
+    SCHEDULER_DB_PATH = None
+    _scheduler_db = None
+
+
 class _NullScheduler:
     def start(self):  pass
     def stop(self):   pass
 
 
-manager   = _NullManager()
-scheduler = _NullScheduler()
+manager = _NullManager()
+
+# Only try to start the real scheduler if the imports and DB wiring above
+# succeeded. Anything raised here (bad DB, missing table, port conflict)
+# is caught so the worker keeps running with a no-op scheduler rather
+# than crash-looping.
+if _scheduler_db is not None:
+    try:
+        scheduler = TaskScheduler(SCHEDULER_DB_PATH, thread_id="scheduler")
+        scheduler.start()
+        logger.info("TaskScheduler started (db=%s)", SCHEDULER_DB_PATH)
+    except Exception:
+        logger.exception(
+            "TaskScheduler failed to start — falling back to no-op scheduler"
+        )
+        scheduler = _NullScheduler()
+else:
+    scheduler = _NullScheduler()
 
 
 def run_repl_code(code: str, timeout: int = 5, max_output: int = 2000) -> str:

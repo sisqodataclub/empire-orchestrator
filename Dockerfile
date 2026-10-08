@@ -12,10 +12,18 @@
 # so the ~4 GB of Python packages is stored only once in the docker image
 # cache, instead of being duplicated per service.
 #
-# Torch note: we pin torch==2.5.1+cpu because transformers 5.x (pulled in by
-# sentence-transformers 6.x) requires torch >= 2.5. The `+cpu` suffix is
-# mandatory — a plain `torch==2.5.1` would match PyPI's GPU wheel and drag
-# back the ~3 GB CUDA/nvidia stack we're trying to avoid.
+# Torch note: we pin torch==2.9.1+cpu.
+#   - transformers 5.x calls torch.accelerator.current_accelerator(), which
+#     was introduced in torch 2.6. On torch 2.5.1 this raises
+#     AttributeError: module 'torch' has no attribute 'accelerator', which
+#     cascades into ModuleNotFoundError: Could not import module
+#     'PreTrainedModel' via sentence_transformers.
+#   - The `+cpu` suffix is mandatory — a plain `torch==2.9.1` would match
+#     PyPI's GPU wheel and drag back the ~3 GB CUDA/nvidia stack we're
+#     trying to avoid.
+#   - This pin MUST stay in sync with the torch pin in requirements.txt.
+#     If they diverge, pip will resolve the one in requirements.txt on top
+#     of the pre-installed wheel and you'll get a stale/half-swapped stack.
 # ==============================================================================
 
 # ── 1. System dependencies ────────────────────────────────────────────────────
@@ -48,7 +56,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir \
         --extra-index-url https://download.pytorch.org/whl/cpu \
-        'torch==2.5.1+cpu' \
+        'torch==2.9.1+cpu' \
     && pip install --no-cache-dir \
         --extra-index-url https://download.pytorch.org/whl/cpu \
         -r requirements.txt

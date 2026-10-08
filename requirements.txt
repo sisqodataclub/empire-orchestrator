@@ -1,23 +1,34 @@
 # ==============================================================================
 # empire-orchestrator — Python dependencies
 #
-# The Dockerfile pre-installs torch==2.5.1+cpu from the PyTorch CPU index so
+# The Dockerfile pre-installs torch==2.9.1+cpu from the PyTorch CPU index so
 # pip sees it as already satisfied when it processes this file. The pin is
 # repeated here (with --extra-index-url) so the constraint is visible and so
 # transitive deps like sentence-transformers don't try to swap in a different
-# torch version. The `+cpu` suffix is mandatory — a bare `torch==2.5.1` will
-# match PyPI's GPU wheel and drag back the ~3 GB CUDA/nvidia stack.
+# torch version.
+#
+# Why 2.9.1+cpu specifically:
+#   - transformers 5.x calls torch.accelerator.current_accelerator(), which
+#     only exists in torch >= 2.6. On torch 2.5.1 this raises
+#     AttributeError: module 'torch' has no attribute 'accelerator',
+#     which cascades into ModuleNotFoundError: Could not import module
+#     'PreTrainedModel' via sentence_transformers.
+#   - The `+cpu` suffix is mandatory — a bare `torch==2.9.1` will match PyPI's
+#     GPU wheel and drag back the ~3 GB CUDA/nvidia stack.
 # ==============================================================================
 
 --extra-index-url https://download.pytorch.org/whl/cpu
 
 # --- PyTorch / transformers stack --------------------------------------------
-torch==2.5.1+cpu
+torch==2.9.1+cpu
 transformers>=5.0.0,<6.0.0
 sentence-transformers>=6.0.0,<7.0.0
-tokenizers>=0.21,<1.0
-huggingface-hub>=0.30
-safetensors>=0.4
+# transformers 5.19.0 requires huggingface-hub>=1.31.0,<3.0. Pinning below 1.x
+# (e.g. 0.36.0) triggers ResolutionImpossible against transformers.
+huggingface-hub>=1.31.0,<3.0
+# transformers 5.19.0 expects tokenizers 0.22.x; safetensors 0.5.x.
+tokenizers>=0.22,<0.23
+safetensors>=0.5,<0.6
 
 # --- Web / API ---------------------------------------------------------------
 fastapi
@@ -69,3 +80,4 @@ rich
 # empire_tools.scrape_webpage() tries Selenium first, falls back to requests
 # if Selenium isn't available. Include it if you want the JS-rendered path.
 selenium
+twilio

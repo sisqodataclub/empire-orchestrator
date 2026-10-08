@@ -116,6 +116,9 @@ _STATIC: dict[str, ActionClass] = {
     "system_status":            ActionClass.READ,
     "list_agents":              ActionClass.READ,
     "think":                    ActionClass.OTHER,     # scratch reasoning
+    "list_mail_accounts":       ActionClass.READ,
+
+
 
     # ── Deploy log tools (from tools/deploy_logs_tool.py) ──────────
     "list_deploy_logs":      ActionClass.READ,
@@ -135,7 +138,20 @@ _STATIC: dict[str, ActionClass] = {
 
     # ── Messenger ──────────────────────────────────────────────────
     # send_message handled arg-sensitively in classify().
+    # ── Messenger ──────────────────────────────────────────────────
+    # send_message handled arg-sensitively in classify().
     "read_agent_log":           ActionClass.READ,
+
+    # ── Police / oversight ─────────────────────────────────────────
+    # verify_diff reads back the agent's own diffs for this turn.
+    # It's a read action — the agent isn't modifying anything, it's
+    # inspecting edits it already made via file_manager.
+    "verify_diff":              ActionClass.READ,
+
+
+
+
+
 
     # ── GitHub MCP ─────────────────────────────────────────────────
     # Add tools as you inspect them via list_empire_tools(). An

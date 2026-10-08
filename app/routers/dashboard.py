@@ -12,33 +12,47 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 from string import Template
-from fastapi import APIRouter, Depends, Request, HTTPException
+from fastapi import APIRouter, Depends, Request, HTTPException, UploadFile, File, Form
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, FileResponse
 from pydantic import BaseModel
 from app.dependencies import get_current_org, get_optional_org
 from app.db.models import Organization
 from app.config import settings
 from app.services.workspace import ensure_tenant_workspace
-from telegram_db import add_bot_config, update_bot_config, get_bot_config   # <-- NEW
+from telegram_db import add_bot_config, update_bot_config, get_bot_config
 import subprocess
 
 router = APIRouter()
 active_terminals = {}
 
+
 # -------- Request Models --------
 class MissionRequest(BaseModel):
     mission: str
 
+
 class TerminalInputRequest(BaseModel):
     input: str
+
 
 class TerminalResizeRequest(BaseModel):
     cols: int
     rows: int
 
-class TelegramConfigRequest(BaseModel):   # <-- NEW
+
+class TelegramConfigRequest(BaseModel):
     bot_token: str
     allowed_user_ids: str
+
+
+class FileCreateRequest(BaseModel):
+    path: str = ""   # parent dir, relative to the tenant workspace root
+    name: str
+
+
+class FileDeleteRequest(BaseModel):
+    path: str        # relative path of the item to delete
+
 
 # -------- Helper: Rotate log files --------
 def rotate_log_if_needed(log_path: Path, max_size_mb: int = 5):
@@ -50,6 +64,7 @@ def rotate_log_if_needed(log_path: Path, max_size_mb: int = 5):
             log_path.rename(backup)
     except Exception:
         pass
+
 
 # -------- Data helpers --------
 def get_tenant_agents(tenant_root: Path) -> list:
@@ -86,10 +101,7 @@ def get_tenant_agents(tenant_root: Path) -> list:
                     if role.lower() in seen:
                         continue
                     seen.add(role.lower())
-
-                    # Look for authorized_tools first to match the Spawner
                     tools = data.get("authorized_tools") or data.get("capabilities") or data.get("tools") or ["web_search"]
-
                     agents.append({
                         "role": role,
                         "goal": data.get("goal", "No goal defined."),
@@ -100,6 +112,7 @@ def get_tenant_agents(tenant_root: Path) -> list:
             except Exception:
                 continue
     return default_agents + agents
+
 
 def get_tenant_missions(tenant_root: Path) -> list:
     missions = []
@@ -131,6 +144,7 @@ def get_tenant_missions(tenant_root: Path) -> list:
     missions.sort(key=lambda x: int(x["id"]) if x["id"].isdigit() else 0, reverse=True)
     return missions
 
+
 def get_chroma_collections(tenant_root: Path) -> int:
     chroma_path = tenant_root / "ai_civilization" / "chroma_db"
     if not chroma_path.exists():
@@ -142,6 +156,7 @@ def get_chroma_collections(tenant_root: Path) -> int:
     except Exception:
         return 0
 
+
 def get_manifest_content(tenant_root: Path) -> str:
     manifest_path = tenant_root / "domain_manifest.md"
     if manifest_path.exists():
@@ -149,13 +164,19 @@ def get_manifest_content(tenant_root: Path) -> str:
     return "# Domain Manifest\n\nNo manifest found."
 
 
-# -------- Core Engine Bootstrapper --------
+# -------- Core Engine Bootstrapper (opt-in, debug only) --------
 def boot_engine(org_id: str) -> None:
-    """Boots gm.py and attaches it to a PTY. Runs the archiver first if needed."""
+    """
+    Boot gm.py in a PTY for the debug terminal.
+
+    WARNING: This spawns a SECOND engine on the same inbox.db. The
+    primary engine runs in the telegram-bot container. Do NOT call
+    this from page-load handlers — only from explicit user actions
+    (Start Mission button) when you actually want the debug view.
+    """
     tenant_root = ensure_tenant_workspace(org_id)
     gm_path = Path(__file__).parent.parent.parent / "gm.py"
 
-    # Archiver
     old_scratch = tenant_root / "ai_civilization" / "scratch" / "mission_1"
     old_log = tenant_root / "ai_civilization" / "mission_logs" / "mission_1.json"
     old_plan = tenant_root / "ai_civilization" / "plan.md"
@@ -173,7 +194,6 @@ def boot_engine(org_id: str) -> None:
         if old_plan.exists():
             shutil.move(str(old_plan), str(new_scratch / "plan.md"))
 
-    # Kill existing terminal if somehow still attached
     if org_id in active_terminals:
         try:
             os.close(active_terminals[org_id]["master_fd"])
@@ -190,7 +210,6 @@ def boot_engine(org_id: str) -> None:
     env["TERM"] = "xterm-256color"
     env["PYTHONWARNINGS"] = "ignore"
 
-    # Start the interactive engine
     process = subprocess.Popen(
         ["python", str(gm_path)],
         stdin=slave_fd,
@@ -216,11 +235,11 @@ async def dashboard(request: Request, org: Organization = Depends(get_optional_o
     if not org:
         return RedirectResponse(url="/login", status_code=302)
 
-    org_id_str = str(org.id)
-
-    # PRE-BOOT ENGINE: Start gm.py immediately on page load so it's instantly ready!
-    if org_id_str not in active_terminals or active_terminals[org_id_str]["process"].poll() is not None:
-        boot_engine(org_id_str)
+    # NOTE: the engine for this org is provided by the telegram-bot
+    # container, which polls the same inbox.db the chat router writes to.
+    # We deliberately do NOT boot a second engine here. If you need the
+    # debug terminal, it starts on demand when you click "Start Mission"
+    # below — that endpoint calls boot_engine() itself.
 
     tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
     if not tenant_root.exists():
@@ -236,7 +255,6 @@ async def dashboard(request: Request, org: Organization = Depends(get_optional_o
         collections = get_chroma_collections(tenant_root)
         manifest_content = get_manifest_content(tenant_root)
 
-    # Build agent rows
     agent_rows = ""
     for a in agents:
         tools = " ".join([f'<span class="tool-tag">{t}</span>' for t in a["tools"][:5]])
@@ -251,7 +269,6 @@ async def dashboard(request: Request, org: Organization = Depends(get_optional_o
         </tr>
         """
 
-    # Build mission rows
     mission_rows = ""
     for m in missions[-10:][::-1]:
         mission_rows += f"""
@@ -285,7 +302,7 @@ async def dashboard(request: Request, org: Organization = Depends(get_optional_o
     return HTMLResponse(html)
 
 
-# -------- PTY Endpoints --------
+# -------- PTY Endpoints (debug terminal — opt-in) --------
 @router.post("/start_mission")
 async def start_mission_api(
     req: MissionRequest,
@@ -293,22 +310,14 @@ async def start_mission_api(
 ):
     org_id = str(org.id)
 
-    # Failsafe: If the engine crashed in the background, reboot it
     if org_id not in active_terminals or active_terminals[org_id]["process"].poll() is not None:
         boot_engine(org_id)
         time.sleep(0.5)
 
     master_fd = active_terminals[org_id]["master_fd"]
-
-    # Reset the view tracker so it auto-syncs with the NEW mission
     active_terminals[org_id]["view_sent"] = False
-
     clean_mission = req.mission.replace('\n', ' ')
-
-    # Send the raw mission text as a chat message (no 'new' prefix)
-    # gm.py now treats any unrecognized input as a chat message
     os.write(master_fd, f"{clean_mission}\n".encode("utf-8"))
-
     return {"status": "started", "organization": org.name}
 
 
@@ -316,7 +325,6 @@ async def start_mission_api(
 async def stream_terminal(request: Request, org: Organization = Depends(get_current_org)):
     org_id = str(org.id)
 
-    # Fallback boot if needed
     if org_id not in active_terminals or active_terminals[org_id]["process"].poll() is not None:
         boot_engine(org_id)
 
@@ -331,7 +339,6 @@ async def stream_terminal(request: Request, org: Organization = Depends(get_curr
         loop = asyncio.get_running_loop()
         buffer = ""
 
-        # Noise filter
         skip_patterns = [
             "HTTP Request:", "INFO     HTTP", "WARNING  Warning:", "ERROR    ",
             "Loading SentenceTransformer", "Loading weights:", "model.safetensors",
@@ -355,11 +362,9 @@ async def stream_terminal(request: Request, org: Organization = Depends(get_curr
                     if not filtered_decoded:
                         continue
 
-                    # 1. STREAM IMMEDIATELY
                     payload = json.dumps({'log': filtered_decoded})
                     yield f"data: {payload}\n\n"
 
-                    # 2. SNIFF FOR TASK ID IN THE BACKGROUND
                     if not term_info.get("view_sent"):
                         buffer += filtered_decoded
                         match = re.search(r"(?:Task ID:|mission_|#)(\d+)", buffer)
@@ -379,6 +384,7 @@ async def stream_terminal(request: Request, org: Organization = Depends(get_curr
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
+
 @router.post("/terminal_input")
 async def terminal_input(req: TerminalInputRequest, org: Organization = Depends(get_current_org)):
     if str(org.id) not in active_terminals:
@@ -389,6 +395,7 @@ async def terminal_input(req: TerminalInputRequest, org: Organization = Depends(
         return {"status": "success"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.post("/terminal_resize")
 async def terminal_resize(req: TerminalResizeRequest, org: Organization = Depends(get_current_org)):
@@ -401,6 +408,7 @@ async def terminal_resize(req: TerminalResizeRequest, org: Organization = Depend
         return {"status": "success"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.post("/stop_mission")
 async def stop_mission(org: Organization = Depends(get_current_org)):
@@ -417,6 +425,7 @@ async def stop_mission(org: Organization = Depends(get_current_org)):
         return {"status": "stopped"}
     return {"status": "no_active_session"}
 
+
 @router.post("/update_manifest")
 async def update_manifest(request: Request, org: Organization = Depends(get_current_org)):
     data = await request.json()
@@ -426,10 +435,10 @@ async def update_manifest(request: Request, org: Organization = Depends(get_curr
     manifest_path.write_text(new_content, encoding="utf-8")
     return {"status": "updated"}
 
-# -------- NEW: Telegram Configuration Endpoints --------
+
+# -------- Telegram Configuration Endpoints --------
 @router.get("/telegram/config")
 async def get_telegram_config(org: Organization = Depends(get_current_org)):
-    """Retrieve the Telegram bot configuration for the current organisation."""
     config = get_bot_config(str(org.id))
     if not config:
         return {"bot_token": "", "allowed_user_ids": ""}
@@ -438,13 +447,12 @@ async def get_telegram_config(org: Organization = Depends(get_current_org)):
         "allowed_user_ids": config["allowed_user_ids"]
     }
 
+
 @router.post("/telegram/config")
 async def save_telegram_config(
     req: TelegramConfigRequest,
     org: Organization = Depends(get_current_org)
 ):
-    """Save or update the Telegram bot configuration for the current organisation."""
-    # Upsert: if config exists, update; else insert
     existing = get_bot_config(str(org.id))
     if existing:
         updated = update_bot_config(
@@ -464,6 +472,7 @@ async def save_telegram_config(
         )
     return {"status": "saved"}
 
+
 # -------- Mission Management Endpoints --------
 @router.get("/mission/{task_id}/logs")
 async def get_mission_logs(task_id: str, org: Organization = Depends(get_current_org)):
@@ -474,6 +483,7 @@ async def get_mission_logs(task_id: str, org: Organization = Depends(get_current
     with open(log_path, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data
+
 
 @router.get("/mission/{task_id}/artifacts")
 async def list_artifacts(task_id: str, org: Organization = Depends(get_current_org)):
@@ -493,6 +503,7 @@ async def list_artifacts(task_id: str, org: Organization = Depends(get_current_o
             })
     return {"files": files}
 
+
 @router.get("/mission/{task_id}/artifacts/{file_path:path}")
 async def download_artifact(task_id: str, file_path: str, org: Organization = Depends(get_current_org)):
     tenant_root = ensure_tenant_workspace(str(org.id))
@@ -501,6 +512,7 @@ async def download_artifact(task_id: str, file_path: str, org: Organization = De
     if not str(file_full_path).startswith(str(scratch_dir.resolve())) or not file_full_path.exists():
         raise HTTPException(status_code=404, detail="Artifact file not found")
     return FileResponse(path=str(file_full_path))
+
 
 @router.post("/mission/{task_id}/reset")
 async def reset_mission(task_id: str, org: Organization = Depends(get_current_org)):
@@ -515,6 +527,208 @@ async def reset_mission(task_id: str, org: Organization = Depends(get_current_or
     if plan_path.exists():
         os.remove(plan_path)
     return {"status": "reset"}
+
+
+# ══════════════════════════════════════════════════════════════════════
+# Workspace File Manager
+#
+# All operations are constrained to <WORKSPACE_ROOT>/org_<id>. Every
+# user-supplied path goes through _safe_resolve(), which resolves the
+# final path (following symlinks) and rejects anything that lands
+# outside the workspace root. There is no way to reach the repo root,
+# /etc, or another tenant's workspace through these endpoints.
+# ══════════════════════════════════════════════════════════════════════
+
+def _safe_resolve(tenant_root: Path, rel_path: str) -> Path:
+    """
+    Resolve a user-supplied relative path inside tenant_root.
+    Raises HTTPException(400) if the path escapes the workspace.
+    """
+    root = tenant_root.resolve()
+    rel = (rel_path or "").replace("\\", "/").lstrip("/")
+    candidate = (root / rel).resolve()
+    if candidate != root and root not in candidate.parents:
+        raise HTTPException(status_code=400, detail="Path escapes workspace")
+    return candidate
+
+
+def _validate_entry_name(name: str) -> str:
+    """Reject names that would let a single create call escape the folder."""
+    clean = (name or "").strip()
+    if not clean or clean in (".", "..") or "/" in clean or "\\" in clean:
+        raise HTTPException(status_code=400, detail="Invalid name")
+    if "\x00" in clean:
+        raise HTTPException(status_code=400, detail="Invalid name")
+    return clean
+
+
+@router.get("/files/list")
+async def files_list(path: str = "", org: Organization = Depends(get_current_org)):
+    """List the contents of a directory inside the tenant workspace."""
+    tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
+    tenant_root.mkdir(parents=True, exist_ok=True)
+
+    target = _safe_resolve(tenant_root, path)
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Path not found")
+    if not target.is_dir():
+        raise HTTPException(status_code=400, detail="Not a directory")
+
+    entries = []
+    try:
+        for child in sorted(
+            target.iterdir(),
+            key=lambda p: (not p.is_dir(), p.name.lower()),
+        ):
+            try:
+                st = child.stat()
+                entries.append({
+                    "name": child.name,
+                    "type": "dir" if child.is_dir() else "file",
+                    "size": 0 if child.is_dir() else st.st_size,
+                    "modified": datetime.fromtimestamp(st.st_mtime).isoformat(),
+                })
+            except OSError:
+                # Broken symlink, permission denied on stat, etc. — skip.
+                continue
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Permission denied")
+
+    rel_out = (
+        str(target.relative_to(tenant_root.resolve())).replace("\\", "/")
+        if target != tenant_root.resolve()
+        else ""
+    )
+    return {"path": rel_out, "entries": entries}
+
+
+@router.get("/files/download")
+async def files_download(path: str, org: Organization = Depends(get_current_org)):
+    """Stream a single file out of the tenant workspace."""
+    tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
+    target = _safe_resolve(tenant_root, path)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(path=str(target), filename=target.name)
+
+
+@router.post("/files/mkdir")
+async def files_mkdir(req: FileCreateRequest, org: Organization = Depends(get_current_org)):
+    tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
+    parent = _safe_resolve(tenant_root, req.path)
+    if not parent.exists() or not parent.is_dir():
+        raise HTTPException(status_code=400, detail="Parent directory does not exist")
+
+    name = _validate_entry_name(req.name)
+    target = parent / name
+    if target.exists():
+        raise HTTPException(status_code=409, detail="Already exists")
+
+    try:
+        target.mkdir(parents=False)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"status": "created", "name": name}
+
+
+@router.post("/files/newfile")
+async def files_newfile(req: FileCreateRequest, org: Organization = Depends(get_current_org)):
+    tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
+    parent = _safe_resolve(tenant_root, req.path)
+    if not parent.exists() or not parent.is_dir():
+        raise HTTPException(status_code=400, detail="Parent directory does not exist")
+
+    name = _validate_entry_name(req.name)
+    target = parent / name
+    if target.exists():
+        raise HTTPException(status_code=409, detail="Already exists")
+
+    try:
+        target.write_text("", encoding="utf-8")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"status": "created", "name": name}
+
+
+@router.post("/files/upload")
+async def files_upload(
+    path: str = Form(""),
+    file: UploadFile = File(...),
+    org: Organization = Depends(get_current_org),
+):
+    """
+    Upload a single file into the tenant workspace.
+
+    Form fields:
+      path — relative path of the destination directory (default: root)
+      file — the file payload
+
+    The uploaded filename has any directory components stripped. If a
+    file with the same name already exists, a numeric suffix is added
+    (name_1.ext, name_2.ext, …) rather than overwriting.
+    """
+    tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
+    parent = _safe_resolve(tenant_root, path)
+    if not parent.exists() or not parent.is_dir():
+        raise HTTPException(status_code=400, detail="Parent directory does not exist")
+
+    # Drop any directory components the client sent.
+    safe_name = os.path.basename(file.filename or "").strip()
+    if not safe_name or safe_name in (".", ".."):
+        raise HTTPException(status_code=400, detail="Missing filename")
+
+    target = parent / safe_name
+    if target.exists():
+        stem, suffix = target.stem, target.suffix
+        counter = 1
+        while target.exists():
+            target = parent / f"{stem}_{counter}{suffix}"
+            counter += 1
+
+    try:
+        with open(target, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)  # 1 MB chunks
+                if not chunk:
+                    break
+                out.write(chunk)
+    except Exception as e:
+        # Clean up a partial write.
+        try:
+            if target.exists() and target.is_file():
+                target.unlink()
+        except Exception:
+            pass
+        raise HTTPException(status_code=500, detail=str(e))
+
+    return {"status": "uploaded", "name": target.name}
+
+
+@router.post("/files/delete")
+async def files_delete(req: FileDeleteRequest, org: Organization = Depends(get_current_org)):
+    """
+    Delete a file or directory (recursively). Refuses to delete the
+    workspace root itself.
+    """
+    tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
+    root = tenant_root.resolve()
+    target = _safe_resolve(tenant_root, req.path)
+
+    if target == root:
+        raise HTTPException(status_code=400, detail="Refusing to delete workspace root")
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Path not found")
+
+    try:
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    return {"status": "deleted"}
+
 
 # -------- Load HTML template from file --------
 TEMPLATE_PATH = Path(__file__).parent.parent / "templates" / "dashboard.html"

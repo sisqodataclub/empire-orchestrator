@@ -23,6 +23,17 @@ Env:
   LOG_WATCHER_INTERVAL   — poll interval in seconds (default 300)
   LOG_WATCHER_CONTAINERS — comma-separated container names to watch.
                            Empty/unset = watch every accessible container.
+
+Image handling
+──────────────
+Photos sent to the bot are saved to <workspace>/inbox_attachments/ and
+acknowledged — but they do NOT queue a CEO turn. The image lands on
+disk, an entry is appended to inbox_attachments/attachments.log, and
+that's the end of it. The CEO never sees the image unless the user
+later asks it to look at the folder.
+
+This is deliberate: the CEO has no image-reading tool, so letting an
+image trigger a turn just wastes a cycle. Staging the file is free.
 """
 
 import logging
@@ -54,6 +65,11 @@ WORKSPACE_ROOT = os.environ.get("WORKSPACE_ROOT", "/app/data/workspaces")
 ORG_WORKSPACE  = os.path.join(WORKSPACE_ROOT, f"org_{ORG_ID}")
 os.makedirs(ORG_WORKSPACE, exist_ok=True)
 os.chdir(ORG_WORKSPACE)
+
+# Where incoming photos land. Created here so the path is stable even
+# if no image ever arrives.
+ATTACHMENTS_DIR = os.path.join(ORG_WORKSPACE, "inbox_attachments")
+os.makedirs(ATTACHMENTS_DIR, exist_ok=True)
 
 
 # ── Logging ──────────────────────────────────────────────────────────
@@ -255,6 +271,85 @@ def handle_start(message):
         parse_mode="Markdown",
     )
     logger.info(f"/start from user {message.from_user.id}")
+
+
+@bot.message_handler(content_types=["photo"])
+def handle_photo_save_only(message):
+    """
+    Save an incoming photo to the workspace but do NOT queue a CEO turn.
+
+    The file lands in <workspace>/inbox_attachments/, an entry is
+    appended to attachments.log, and the user gets a one-line ack.
+
+    Nothing else fires. The CEO doesn't know the image exists until
+    the user (or a future tool) refers to the folder.
+
+    Registered BEFORE handle_message so telebot routes photos here
+    first — otherwise the catch-all func=lambda m: True would swallow
+    them.
+    """
+    if message.from_user.id not in ALLOWED_USER_IDS:
+        return
+
+    poll_user_thread.last_chat_id = message.chat.id  # type: ignore[attr-defined]
+
+    caption = (message.caption or "").strip()
+
+    logger.info(
+        f"📥 Photo from user {message.from_user.id} "
+        f"(caption={caption[:60]!r}, sizes={len(message.photo)})"
+    )
+
+    try:
+        # Largest size Telegram offers — the last entry.
+        file_id = message.photo[-1].file_id
+        file_info = bot.get_file(file_id)
+        data = bot.download_file(file_info.file_path)
+
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        # Use a slice of the file_id so collisions on the same
+        # second don't overwrite each other.
+        filename = f"{stamp}_{file_id[:12]}.jpg"
+        path = os.path.join(ATTACHMENTS_DIR, filename)
+
+        with open(path, "wb") as f:
+            f.write(data)
+
+        size_kb = len(data) // 1024
+        logger.info(f"💾 Photo saved (no turn): {path} ({size_kb} KB)")
+
+        # Append a one-line record so the CEO (or the user) can find
+        # images by time or caption without listing the folder.
+        try:
+            with open(
+                os.path.join(ATTACHMENTS_DIR, "attachments.log"),
+                "a",
+                encoding="utf-8",
+            ) as f:
+                f.write(
+                    f"{stamp}\t{path}\t{size_kb}KB\t"
+                    f"{caption or '(no caption)'}\n"
+                )
+        except Exception:
+            logger.exception("Failed to write attachments.log")
+
+        # Light ack — one Telegram message, no CEO involvement.
+        ack = f"📎 Image saved ({size_kb} KB)."
+        if caption:
+            ack += f"\nCaption noted: \"{caption[:100]}\""
+        ack += "\n\nSend me a message when you want the CEO to look at it."
+
+        try:
+            bot.reply_to(message, ack)
+        except Exception:
+            logger.exception("Failed to send photo ack")
+
+    except Exception:
+        logger.exception(
+            f"Photo save failed for user {message.from_user.id}"
+        )
+        # Silent on failure — no CEO turn, no error message.
+        # The container log will show what went wrong.
 
 
 @bot.message_handler(func=lambda m: True)
