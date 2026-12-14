@@ -1,1 +1,1 @@
-__FROM_FILE__:/tmp/ceop_fixed.py
+__PUSH_FROM_TMP_CEOP_FIXED__
