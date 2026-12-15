@@ -1,17 +1,1 @@
-from pydantic_settings import BaseSettings
-
-
-class Settings(BaseSettings):
-    app_name: str = "empire-orchestrator"
-    database_url: str = "sqlite:///./empire.db"
-    secret_key: str = "change-me"
-    github_token: str = ""
-    github_repo: str = "sisqodataclub/empire-orchestrator"
-    github_base_branch: str = "main"
-
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
-
-
-settings = Settings()
+ZnJvbSBweWRhbnRpY19zZXR0aW5ncyBpbXBvcnQgQmFzZVNldHRpbmdzCmZyb20gcHlkYW50aWMgaW1wb3J0IENvbmZpZ0RpY3QKCmNsYXNzIFNldHRpbmdzKEJhc2VTZXR0aW5ncyk6CiAgICBEQVRBQkFTRV9VUkw6IHN0ciA9ICJzcWxpdGU6Ly8vLi90ZW5hbnRzLmRiIgogICAgV09SS1NQQUNFX1JPT1Q6IHN0ciA9ICIuL2RhdGEvd29ya3NwYWNlcyIKICAgIENFT19OQU1FOiBzdHIgPSAiIgoKICAgIG1vZGVsX2NvbmZpZyA9IENvbmZpZ0RpY3QoZXh0cmE9Imlnbm9yZSIsIGVudl9maWxlPSIuZW52IiwgZW52X2ZpbGVfZW5jb2Rpbmc9InV0Zi04IikKCgpzZXR0aW5ncyA9IFNldHRpbmdzKCkK
