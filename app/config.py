@@ -1,1 +1,11 @@
-ZnJvbSBweWRhbnRpY19zZXR0aW5ncyBpbXBvcnQgQmFzZVNldHRpbmdzCmZyb20gcHlkYW50aWMgaW1wb3J0IENvbmZpZ0RpY3QKCmNsYXNzIFNldHRpbmdzKEJhc2VTZXR0aW5ncyk6CiAgICBEQVRBQkFTRV9VUkw6IHN0ciA9ICJzcWxpdGU6Ly8vLi90ZW5hbnRzLmRiIgogICAgV09SS1NQQUNFX1JPT1Q6IHN0ciA9ICIuL2RhdGEvd29ya3NwYWNlcyIKICAgIENFT19OQU1FOiBzdHIgPSAiIgoKICAgIG1vZGVsX2NvbmZpZyA9IENvbmZpZ0RpY3QoZXh0cmE9Imlnbm9yZSIsIGVudl9maWxlPSIuZW52IiwgZW52X2ZpbGVfZW5jb2Rpbmc9InV0Zi04IikKCgpzZXR0aW5ncyA9IFNldHRpbmdzKCkK
+from pydantic_settings import BaseSettings
+from pydantic import ConfigDict
+
+class Settings(BaseSettings):
+    DATABASE_URL: str = "sqlite:///./tenants.db"
+    WORKSPACE_ROOT: str = "./data/workspaces"
+    CEO_NAME: str = ""
+
+    model_config = ConfigDict(extra="ignore", env_file=".env", env_file_encoding="utf-8")
+
+settings = Settings()
