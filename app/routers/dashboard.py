@@ -321,8 +321,7 @@ async def rename_agent(request: Request, name: str = Form(...), org: Organizatio
                           f'CEO_NAME: str = "{new_name}"', src, count=1)
         else:
             src = src.replace('class Settings(BaseSettings):',
-                              'class Settings(BaseSettings):
-    CEO_NAME: str = "' + new_name + '"', 1)
+                              'class Settings(BaseSettings):\n    CEO_NAME: str = "' + new_name + '"', 1)
         config_path.write_text(src, encoding="utf-8")
         # Update in-memory setting too
         try:
