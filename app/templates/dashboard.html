@@ -480,6 +480,10 @@
             <h1>🏛️ Empire <span>Dashboard</span></h1>
             <div class="header-controls">
                 <span class="org-badge">$org_name</span>
+                <span class="agent-name-wrap">
+                    <input type="text" id="agentNameInput" class="agent-name-input" value="$ceo_name" placeholder="Agent Name" aria-label="Agent Name" />
+                    <button class="btn btn-primary btn-sm" id="saveAgentNameBtn" type="button">Save</button>
+                </span>
                 <span class="last-updated" id="lastUpdated">🔄 $now</span>
                 <button class="btn btn-secondary btn-sm" id="refreshBtn">↻ Refresh</button>
                 <button class="btn btn-secondary btn-sm" id="autoRefreshBtn">▶ Auto-refresh</button>
@@ -1287,5 +1291,25 @@
             }
         });
     </script>
+<script>
+(function(){
+    var btn = document.getElementById('saveAgentNameBtn');
+    var input = document.getElementById('agentNameInput');
+    if (!btn || !input) return;
+    btn.addEventListener('click', function(){
+        var name = (input.value || '').trim();
+        if (!name) { alert('Agent name cannot be empty'); return; }
+        btn.disabled = true;
+        fetch('/api/v1/rename_agent', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({name: name})
+        }).then(function(r){ return r.json(); }).then(function(d){
+            if (d && d.ok) { btn.textContent = 'Saved'; setTimeout(function(){ btn.textContent = 'Save'; }, 1500); }
+            else { alert('Save failed'); }
+        }).catch(function(){ alert('Save failed'); }).finally(function(){ btn.disabled = false; });
+    });
+})();
+</script>
 </body>
 </html>
