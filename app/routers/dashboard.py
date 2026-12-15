@@ -1,2 +1,3 @@
 # app/routers/dashboard.py
-# PROBE_WRITE_OK
+# PUSH_FILES_WRITE_TEST
+# This line confirms real bytes landed via push_files.
