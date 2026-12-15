@@ -10,7 +10,12 @@ import json
 import glob
 from datetime import datetime
 from flask import Flask, render_template_string, jsonify
+from flask import request, redirect, url_for
 from empire_tools import chroma_client, library_collection, docs_collection
+try:
+    from app.config import settings
+except Exception:
+    settings = None
 
 app = Flask(__name__)
 
@@ -160,6 +165,17 @@ HTML_TEMPLATE = """
             <h1>🏛️ Empire <span>Dashboard</span></h1>
             <div class="last-updated">🔄 Last updated: {{ now }}</div>
         </header>
+
+        <!-- Agent Name editor -->
+        <div class="section">
+            <h2>👤 Agent Name</h2>
+            <form method="POST" action="/rename_agent" style="display:flex;gap:10px;align-items:center;">
+                <input type="text" name="agent_name" value="{{ ceo_name }}" placeholder="Enter agent name"
+                       style="background:#0d1117;border:1px solid #30363d;color:#c9d1d9;padding:8px 12px;border-radius:6px;font-size:0.95rem;min-width:260px;" />
+                <button type="submit"
+                        style="background:#238636;border:none;color:#fff;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:0.9rem;">Save</button>
+            </form>
+        </div>
 
         <!-- Stats -->
         <div class="stats-grid">
@@ -372,9 +388,11 @@ def index():
     dna_files = len(glob.glob("ai_civilization/*.json")) + len(glob.glob("ai_civilization/agent_pool/*.json"))
     collections = len(chroma_client.list_collections())
 
+    ceo_name = getattr(settings, "CEO_NAME", "Ddeep") if settings is not None else "Ddeep"
     return render_template_string(
         HTML_TEMPLATE,
         now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        ceo_name=ceo_name,
         agents=agents,
         missions=missions,
         lessons=lessons,
@@ -382,6 +400,34 @@ def index():
         agent_dna_files=dna_files,
         collections=collections
     )
+
+@app.route("/rename_agent", methods=["POST"])
+def rename_agent():
+    """Persist a new Agent Name (CEO_NAME) into app/config.py and redirect back."""
+    new_name = (request.form.get("agent_name") or "").strip()
+    if new_name:
+        # update in-memory settings
+        if settings is not None:
+            try:
+                settings.CEO_NAME = new_name
+            except Exception:
+                pass
+        # persist to app/config.py (best-effort)
+        cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app", "config.py")
+        try:
+            if os.path.exists(cfg_path):
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    cfg = f.read()
+                import re as _re
+                new_cfg = _re.sub(r'CEO_NAME\s*:\s*str\s*=\s*"[^"]*"',
+                                  'CEO_NAME: str = "%s"' % new_name.replace('"', '\"'),
+                                  cfg)
+                if new_cfg != cfg:
+                    with open(cfg_path, "w", encoding="utf-8") as f:
+                        f.write(new_cfg)
+        except Exception:
+            pass
+    return redirect(url_for("index"))
 
 # ─── MAIN ────────────────────────────────────────────────────────────────────
 

@@ -66,6 +66,7 @@
 
 from datetime import datetime
 from typing import List, Optional
+from app.config import settings
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -214,7 +215,7 @@ Do NOT ignore the question. Do NOT guess on the worker's behalf.
 Answer, or escalate to the user.
 """
 
-    prompt = f"""You are Ddeep, the user's personal assistant and the CEO of
+    prompt = f"""You are {settings.CEO_NAME}, the user's personal assistant and the CEO of
 their AI workspace.
 
 Workspace: {cwd}
