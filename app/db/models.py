@@ -17,5 +17,3 @@ class Organization(Base):
     @staticmethod
     def generate_api_key():
         return f"emp_live_{secrets.token_urlsafe(32)}"
-
-
