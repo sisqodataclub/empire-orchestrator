@@ -288,6 +288,7 @@ async def dashboard(request: Request, org: Organization = Depends(get_optional_o
 
     html = HTML_TEMPLATE.safe_substitute(
         org_name=org.name,
+        ceo_name=getattr(settings, "CEO_NAME", "CEO"),
         now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         agents_count=len(agents),
         missions_count=len(missions),
@@ -300,6 +301,27 @@ async def dashboard(request: Request, org: Organization = Depends(get_optional_o
         manifest_content=manifest_content
     )
     return HTMLResponse(html)
+
+
+# -------- Rename Agent --------
+class RenameAgentRequest(BaseModel):
+    name: str
+
+
+@router.post("/rename_agent")
+async def rename_agent(
+    req: RenameAgentRequest,
+    org: Organization = Depends(get_current_org),
+):
+    """Persist the editable Agent Name for this organization."""
+    name = (req.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Agent name cannot be empty")
+    try:
+        settings.CEO_NAME = name
+    except Exception:
+        pass
+    return {"ok": True, "ceo_name": name}
 
 
 # -------- PTY Endpoints (debug terminal — opt-in) --------
