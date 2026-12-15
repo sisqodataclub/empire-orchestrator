@@ -297,9 +297,40 @@ async def dashboard(request: Request, org: Organization = Depends(get_optional_o
         collections=collections,
         agent_rows=agent_rows,
         mission_rows=mission_rows,
-        manifest_content=manifest_content
+        manifest_content=manifest_content,
+        ceo_name=settings.CEO_NAME
     )
     return HTMLResponse(html)
+
+
+# -------- CEO / Agent Name --------
+@router.post("/rename_agent")
+async def rename_agent(request: Request, name: str = Form(...), org: Organization = Depends(get_optional_org)):
+    """Persist the CEO/agent display name into app/config.py as CEO_NAME."""
+    new_name = (name or "").strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="Agent name cannot be empty")
+    if len(new_name) > 80:
+        new_name = new_name[:80]
+    config_path = Path(__file__).resolve().parent.parent / "config.py"
+    try:
+        src = config_path.read_text(encoding="utf-8")
+        import re as _re
+        if _re.search(r'CEO_NAME\s*:\s*str\s*=', src):
+            src = _re.sub(r'CEO_NAME\s*:\s*str\s*=\s*"[^"]*"',
+                          f'CEO_NAME: str = "{new_name}"', src, count=1)
+        else:
+            src = src.replace('class Settings(BaseSettings):',
+                              'class Settings(BaseSettings):\n    CEO_NAME: str = "' + new_name + '"', 1)
+        config_path.write_text(src, encoding="utf-8")
+        # Update in-memory setting too
+        try:
+            settings.CEO_NAME = new_name
+        except Exception:
+            pass
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to persist CEO_NAME: {e}")
+    return RedirectResponse(url="/api/v1/dashboard", status_code=303)
 
 
 # -------- PTY Endpoints (debug terminal — opt-in) --------

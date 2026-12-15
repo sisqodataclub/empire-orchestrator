@@ -480,6 +480,12 @@
             <h1>🏛️ Empire <span>Dashboard</span></h1>
             <div class="header-controls">
                 <span class="org-badge">$org_name</span>
+                <form method="post" action="/api/v1/rename_agent" style="display:inline-flex;align-items:center;gap:6px;margin:0;">
+                    <label for="agentNameInput" style="font-size:0.85rem;color:#8b949e;">Agent Name:</label>
+                    <input id="agentNameInput" name="name" type="text" value="$ceo_name" required
+                           style="background:#0d1117;border:1px solid #30363d;border-radius:4px;color:#c9d1d9;padding:4px 8px;font-size:0.85rem;width:120px;" />
+                    <button type="submit" class="btn btn-secondary btn-sm">Save</button>
+                </form>
                 <span class="last-updated" id="lastUpdated">🔄 $now</span>
                 <button class="btn btn-secondary btn-sm" id="refreshBtn">↻ Refresh</button>
                 <button class="btn btn-secondary btn-sm" id="autoRefreshBtn">▶ Auto-refresh</button>
@@ -499,7 +505,7 @@
         <!-- Chat with the CEO — shares the same thread as Telegram  -->
         <!-- ═══════════════════════════════════════════════════════ -->
         <div class="section chat-section">
-            <h2>💬 Chat with Ddeep</h2>
+            <h2>💬 Chat with $ceo_name</h2>
             <div id="chatMessages" class="chat-messages"></div>
             <div class="chat-input-row">
                 <textarea id="chatInput" placeholder="Type a message… (Enter to send, Shift+Enter for newline)"></textarea>
@@ -1028,7 +1034,7 @@
                 }
                 const result = await resp.json();
 
-                statusEl.textContent = '⏳ Waiting for Ddeep…';
+                statusEl.textContent = '⏳ Waiting for $ceo_name…';
 
                 // Immediate poll picks up the just-inserted user message.
                 await pollChatNew();
