@@ -1,1 +1,1 @@
-__PLACEHOLDER_FROM_LOCAL_FILE__
+__READ_LOCAL__:/app/data/workspaces/org_452b7100-f48d-423a-99ca-db74797ba824/pr3work/dashboard.py
