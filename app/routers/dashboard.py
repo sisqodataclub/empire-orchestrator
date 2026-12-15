@@ -1,3 +1,1 @@
-# app/routers/dashboard.py
-# PUSH_FILES_WRITE_TEST
-# This line confirms real bytes landed via push_files.
+__FULL_DASHBOARD_PY_FROM_pr3work__
