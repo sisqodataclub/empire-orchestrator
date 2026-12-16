@@ -289,6 +289,7 @@ async def dashboard(request: Request, org: Organization = Depends(get_optional_o
     html = HTML_TEMPLATE.safe_substitute(
         org_name=org.name,
         ceo_name=(getattr(org, "ceo_name", None) or getattr(settings, "CEO_NAME", "")),
+        agent_name=(getattr(org, "ceo_name", None) or getattr(settings, "CEO_NAME", "")),
         now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         agents_count=len(agents),
         missions_count=len(missions),
