@@ -1,4 +1,6 @@
 PROBE-FILE-START
-This is an ordinary text probe file used to test whether pushed content round-trips intact on branch agent-name-v2.
-Line three of the probe payload with some digits 0123456789 and punctuation !@#$%^&*().
-PROBE-FILE-END
+line1: the quick brown fox jumps over the lazy dog 0123456789
+line2: abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ
+line3: 0123456789012345678901234567890123456789012345678901234567890123456789
+line4: this is ordinary text, no placeholders, no stubs, no markers
+line5: end-of-probe
