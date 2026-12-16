@@ -7,6 +7,14 @@ from app.routers import missions, dashboard, auth, chat
 # Create tables if they don't exist
 Base.metadata.create_all(bind=engine)
 
+# Safe migration guard: ensure organizations.ceo_name exists on existing DBs
+try:
+    from sqlalchemy import text as _sa_text
+    with engine.begin() as _conn:
+        _conn.execute(_sa_text("ALTER TABLE organizations ADD COLUMN ceo_name VARCHAR"))
+except Exception:
+    pass
+
 app = FastAPI(title="Empire Orchestrator - Multi-Tenant")
 
 app.add_middleware(

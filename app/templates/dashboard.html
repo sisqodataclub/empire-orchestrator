@@ -508,7 +508,7 @@
             <button class="btn btn-secondary" id="openChatToggleBtn">Open Chat</button>
         </div>
         <div class="section chat-section" id="chatSection" style="display:none;">
-            <h2>💬 Chat with Ddeep</h2>
+            <h2>💬 Chat with $ceo_name</h2>
             <div id="chatMessages" class="chat-messages"></div>
             <div class="chat-input-row">
                 <textarea id="chatInput" placeholder="Type a message… (Enter to send, Shift+Enter for newline)"></textarea>
@@ -1037,7 +1037,7 @@
                 }
                 const result = await resp.json();
 
-                statusEl.textContent = '⏳ Waiting for Ddeep…';
+                statusEl.textContent = '⏳ Waiting for ' + (window.__CEO_NAME__ || 'CEO') + '…';
 
                 // Immediate poll picks up the just-inserted user message.
                 await pollChatNew();

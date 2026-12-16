@@ -288,7 +288,7 @@ async def dashboard(request: Request, org: Organization = Depends(get_optional_o
 
     html = HTML_TEMPLATE.safe_substitute(
         org_name=org.name,
-        ceo_name=getattr(settings, "CEO_NAME", ""),
+        ceo_name=(getattr(org, "ceo_name", None) or getattr(settings, "CEO_NAME", "")),
         now=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         agents_count=len(agents),
         missions_count=len(missions),
@@ -315,22 +315,14 @@ async def rename_agent(req: RenameAgentRequest, org: Organization = Depends(get_
     if not new_name:
         raise HTTPException(status_code=400, detail="Agent name cannot be empty")
     try:
-        settings.CEO_NAME = new_name
-    except Exception:
-        pass
-    try:
-        env_path = Path(__file__).resolve().parent.parent.parent / ".env"
-        if env_path.exists():
-            lines = env_path.read_text(encoding="utf-8").splitlines()
-            found = False
-            for i, line in enumerate(lines):
-                if line.startswith("CEO_NAME="):
-                    lines[i] = f"CEO_NAME={new_name}"
-                    found = True
-                    break
-            if not found:
-                lines.append(f"CEO_NAME={new_name}")
-            env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        org.ceo_name = new_name
+        from app.db.session import SessionLocal
+        _s = SessionLocal()
+        try:
+            _s.merge(org)
+            _s.commit()
+        finally:
+            _s.close()
     except Exception:
         pass
     return {"status": "ok", "ceo_name": new_name}
