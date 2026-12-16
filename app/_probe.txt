@@ -1,4 +1,4 @@
-PROBE-FILE-CONTENT-START
-This is a 300-byte ordinary text probe written via push_files to branch agent-name-v2 to test whether file contents are stored verbatim or substituted with placeholder stubs.
-Line three of the probe.
-PROBE-FILE-CONTENT-END
+PROBE-FILE-START
+This is an ordinary text probe file used to test whether pushed content round-trips intact on branch agent-name-v2.
+Line three of the probe payload with some digits 0123456789 and punctuation !@#$%^&*().
+PROBE-FILE-END
