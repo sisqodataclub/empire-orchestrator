@@ -1,5 +1,6 @@
 # app/routers/dashboard.py
 import json
+import logging
 import time
 import asyncio
 import os
@@ -324,8 +325,9 @@ async def rename_agent(req: RenameAgentRequest, org: Organization = Depends(get_
             _s.commit()
         finally:
             _s.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).exception("Failed to persist ceo_name for org %s", getattr(org, "id", "?"))
+        raise HTTPException(status_code=500, detail=f"Failed to save agent name: {exc}")
     return {"status": "ok", "ceo_name": new_name}
 
 
