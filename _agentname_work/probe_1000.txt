@@ -1,0 +1,40 @@
+# app/routers/dashboard.py
+import json
+import time
+import asyncio
+import os
+import pty
+import struct
+import fcntl
+import termios
+import re
+import shutil
+from datetime import datetime
+from pathlib import Path
+from string import Template
+from fastapi import APIRouter, Depends, Request, HTTPException, UploadFile, File, Form
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, FileResponse
+from pydantic import BaseModel
+from app.dependencies import get_current_org, get_optional_org
+from app.db.models import Organization
+from app.db.session import get_db
+from sqlalchemy.orm import Session
+from app.config import settings
+from app.services.workspace import ensure_tenant_workspace
+from telegram_db import add_bot_config, update_bot_config, get_bot_config
+import subprocess
+
+router = APIRouter()
+active_terminals = {}
+
+
+# -------- Request Models --------
+class MissionRequest(BaseModel):
+    mission: str
+
+
+class TerminalInputRequest(BaseModel):
+    input: str
+
+
+class Ter
