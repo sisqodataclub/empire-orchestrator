@@ -473,6 +473,7 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
             last_reasoning=last_reasoning,
             replies_history=replies_history,
             session_summary=session_summary_block,
+            ceo_name=os.environ.get("ORG_CEO_NAME") or None,
         )
     else:
         prompt = ceo_prompter.build_worker_prompt(

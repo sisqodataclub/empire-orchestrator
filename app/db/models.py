@@ -12,6 +12,7 @@ class Organization(Base):
     name = Column(String, nullable=False)
     api_key = Column(String, unique=True, index=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+    ceo_name = Column(String, nullable=True)
 
     @staticmethod
     def generate_api_key():
