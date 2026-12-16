@@ -1,3 +1,4 @@
-probe-file-for-push-roundtrip-check
-This file is a control probe written to branch agent-name-v2 to verify that push_files delivers literal content without stub substitution. It contains ordinary plain text only, no code, no secrets, no placeholders. Line 4 of 5.
-End of probe file.
+PROBE-FILE-CONTENT-START
+This is a 300-byte ordinary text probe written via push_files to branch agent-name-v2 to test whether file contents are stored verbatim or substituted with placeholder stubs.
+Line three of the probe.
+PROBE-FILE-CONTENT-END
