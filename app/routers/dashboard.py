@@ -17,7 +17,11 @@ from fastapi import APIRouter, Depends, Request, HTTPException, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, FileResponse
 from pydantic import BaseModel
 from app.dependencies import get_current_org, get_optional_org
-from app.db.models import Organization
+from app.db.models import Organization, SessionCookie
+from sqlalchemy.orm import Session
+from app.db.session import get_db
+from typing import Optional
+from datetime import datetime
 from app.config import settings
 from app.services.workspace import ensure_tenant_workspace
 from telegram_db import add_bot_config, update_bot_config, get_bot_config
@@ -770,6 +774,85 @@ async def files_delete(req: FileDeleteRequest, org: Organization = Depends(get_c
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+    return {"status": "deleted"}
+
+
+# -------- Session Cookies (per-org cookie store) --------
+class CookieUploadRequest(BaseModel):
+    name: str
+    domain: str
+    path: str = "/"
+    value: str
+    httpOnly: bool = False
+    secure: bool = False
+    sameSite: Optional[str] = None
+    expirationDate: Optional[float] = None
+
+
+class CookieDeleteRequest(BaseModel):
+    id: str
+
+
+def _cookie_to_dict(c: SessionCookie) -> dict:
+    exp = c.expiration_date
+    if exp is None:
+        status = "session"
+    elif exp < datetime.utcnow():
+        status = "expired"
+    else:
+        status = "valid"
+    return {
+        "id": c.id,
+        "name": c.name,
+        "domain": c.domain,
+        "path": c.path,
+        "httpOnly": c.http_only,
+        "secure": c.secure,
+        "sameSite": c.same_site,
+        "expirationDate": exp.timestamp() if exp else None,
+        "expiry_status": status,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+    }
+
+
+@router.get("/session-cookies")
+async def list_session_cookies(org: Organization = Depends(get_current_org), db: Session = Depends(get_db)):
+    rows = db.query(SessionCookie).filter(SessionCookie.org_id == org.id).order_by(SessionCookie.created_at.desc()).all()
+    return {"cookies": [_cookie_to_dict(c) for c in rows]}
+
+
+@router.post("/session-cookies")
+async def upload_session_cookie(req: CookieUploadRequest, org: Organization = Depends(get_current_org), db: Session = Depends(get_db)):
+    exp = None
+    if req.expirationDate is not None:
+        try:
+            exp = datetime.utcfromtimestamp(float(req.expirationDate))
+        except Exception:
+            exp = None
+    c = SessionCookie(
+        org_id=org.id,
+        name=req.name,
+        domain=req.domain,
+        path=req.path or "/",
+        value=req.value,
+        http_only=bool(req.httpOnly),
+        secure=bool(req.secure),
+        same_site=req.sameSite,
+        expiration_date=exp,
+    )
+    db.add(c)
+    db.commit()
+    db.refresh(c)
+    return {"status": "created", "cookie": _cookie_to_dict(c)}
+
+
+@router.post("/session-cookies/delete")
+async def delete_session_cookie(req: CookieDeleteRequest, org: Organization = Depends(get_current_org), db: Session = Depends(get_db)):
+    c = db.query(SessionCookie).filter(SessionCookie.id == req.id, SessionCookie.org_id == org.id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Cookie not found")
+    db.delete(c)
+    db.commit()
     return {"status": "deleted"}
 
 

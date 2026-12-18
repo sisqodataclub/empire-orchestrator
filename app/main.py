@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.db.session import engine, Base
 from app.routers import missions, dashboard, auth, chat
+from app.db import models  # noqa: F401  (ensure models are registered)
 
 # Create tables if they don't exist
 Base.metadata.create_all(bind=engine)
