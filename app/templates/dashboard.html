@@ -635,11 +635,24 @@
         <!-- Session Cookies -->
         <div class="section">
             <h2>🍪 Session Cookies</h2>
+            <p style="color:#8b949e; font-size:0.85rem; margin:0 0 8px;">Cookies are grouped by website (domain). Click a website to view its cookies.</p>
             <div class="table-responsive">
                 <table>
-                    <thead><tr><th>Name</th><th>Domain</th><th>Path</th><th>Expiry</th><th>Flags</th><th>Actions</th></tr></thead>
-                    <tbody id="cookieRows"><tr><td colspan="6">Loading…</td></tr></tbody>
+                    <thead><tr><th>Website / Domain</th><th>Cookies</th><th>Actions</th></tr></thead>
+                    <tbody id="cookieDomains"><tr><td colspan="3">Loading…</td></tr></tbody>
                 </table>
+            </div>
+            <div id="cookieDetail" style="display:none; margin-top:14px;">
+                <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
+                    <strong id="cookieDetailTitle"></strong>
+                    <button class="btn btn-secondary btn-sm" onclick="closeCookieDetail()">✕ Close</button>
+                </div>
+                <div class="table-responsive">
+                    <table>
+                        <thead><tr><th>Name</th><th>Path</th><th>Expiry</th><th>Flags</th><th>Actions</th></tr></thead>
+                        <tbody id="cookieRows"></tbody>
+                    </table>
+                </div>
             </div>
             <div style="margin-top:12px;">
                 <button class="btn btn-secondary btn-sm" id="toggleCookieFormBtn">＋ Add Cookie</button>
@@ -1356,35 +1369,68 @@
 
 
         // -------- Session Cookies --------
+        let cookieGroups = {};
+
         function cookieExpiryLabel(c) {
             if (c.expirationDate === null || c.expirationDate === undefined) return 'session';
             if (c.expiry_status === 'expired') return 'expired';
             return 'valid until ' + new Date(c.expirationDate * 1000).toLocaleString();
         }
 
+        function escHtml(s) {
+            return String(s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+        }
+
         async function loadCookies() {
-            const tbody = document.getElementById('cookieRows');
+            const tbody = document.getElementById('cookieDomains');
             if (!tbody) return;
             try {
-                const resp = await fetch('/api/v1/session-cookies');
-                if (!resp.ok) { tbody.innerHTML = '<tr><td colspan="6">Failed to load cookies</td></tr>'; return; }
+                const resp = await fetch('/api/v1/session-cookies/grouped');
+                if (!resp.ok) { tbody.innerHTML = '<tr><td colspan="3">Failed to load cookies</td></tr>'; return; }
                 const data = await resp.json();
-                const cookies = data.cookies || [];
-                if (!cookies.length) { tbody.innerHTML = '<tr><td colspan="6">No cookies stored.</td></tr>'; return; }
-                tbody.innerHTML = cookies.map(c => {
-                    const flags = [c.httpOnly ? 'HttpOnly' : '', c.secure ? 'Secure' : '', c.sameSite ? 'SameSite=' + c.sameSite : ''].filter(Boolean).join(', ') || '—';
+                const domains = data.domains || [];
+                cookieGroups = {};
+                domains.forEach(d => { cookieGroups[d.domain] = d; });
+                if (!domains.length) { tbody.innerHTML = '<tr><td colspan="3">No cookies stored.</td></tr>'; return; }
+                tbody.innerHTML = domains.map(d => {
+                    const dom = escHtml(d.domain);
+                    const key = encodeURIComponent(d.domain);
                     return `<tr>
-                        <td><strong>${c.name}</strong></td>
-                        <td>${c.domain}</td>
-                        <td>${c.path}</td>
-                        <td>${cookieExpiryLabel(c)}</td>
-                        <td>${flags}</td>
-                        <td><button class="btn btn-danger btn-sm" onclick="deleteCookie('${c.id}')">🗑 Delete</button></td>
+                        <td><a href="#" onclick="showCookieDomain('${key}'); return false;" style="color:#58a6ff; text-decoration:none; font-weight:600;">${dom}</a></td>
+                        <td>${d.count}</td>
+                        <td><button class="btn btn-secondary btn-sm" onclick="showCookieDomain('${key}')">View</button></td>
                     </tr>`;
                 }).join('');
             } catch (e) {
-                tbody.innerHTML = '<tr><td colspan="6">Failed to load cookies</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="3">Failed to load cookies</td></tr>';
             }
+        }
+
+        function showCookieDomain(key) {
+            const domain = decodeURIComponent(key);
+            const group = cookieGroups[domain];
+            if (!group) return;
+            const detail = document.getElementById('cookieDetail');
+            const title = document.getElementById('cookieDetailTitle');
+            const tbody = document.getElementById('cookieRows');
+            title.textContent = domain + ' — ' + group.count + ' cookie(s)';
+            tbody.innerHTML = group.cookies.map(c => {
+                const flags = [c.httpOnly ? 'HttpOnly' : '', c.secure ? 'Secure' : '', c.sameSite ? 'SameSite=' + c.sameSite : ''].filter(Boolean).join(', ') || '—';
+                return `<tr>
+                    <td><strong>${escHtml(c.name)}</strong></td>
+                    <td>${escHtml(c.path)}</td>
+                    <td>${escHtml(cookieExpiryLabel(c))}</td>
+                    <td>${escHtml(flags)}</td>
+                    <td><button class="btn btn-danger btn-sm" onclick="deleteCookie('${c.id}')">🗑 Delete</button></td>
+                </tr>`;
+            }).join('');
+            detail.style.display = '';
+            detail.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
+        function closeCookieDetail() {
+            const detail = document.getElementById('cookieDetail');
+            if (detail) detail.style.display = 'none';
         }
 
         async function deleteCookie(id) {
@@ -1393,7 +1439,10 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ id })
             });
-            if (resp.ok) loadCookies();
+            if (resp.ok) {
+                closeCookieDetail();
+                loadCookies();
+            }
         }
 
         async function saveCookie() {
