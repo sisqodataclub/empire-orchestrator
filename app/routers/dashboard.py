@@ -174,6 +174,12 @@ def boot_engine(org_id: str) -> None:
     primary engine runs in the telegram-bot container. Do NOT call
     this from page-load handlers — only from explicit user actions
     (Start Mission button) when you actually want the debug view.
+
+    Single-engine contract: the dashboard chat (app/routers/chat.py)
+    talks to the SAME inbox.db the Telegram bot worker polls, so both
+    channels share one dispatcher loop and one message store. This
+    function is never called on page load — only from the explicit
+    debug-terminal endpoints below.
     """
     tenant_root = ensure_tenant_workspace(org_id)
     gm_path = Path(__file__).parent.parent.parent / "gm.py"
@@ -354,8 +360,16 @@ async def start_mission_api(
 async def stream_terminal(request: Request, org: Organization = Depends(get_current_org)):
     org_id = str(org.id)
 
+    # Read-only view of an already-started debug terminal. Do NOT boot a
+    # second engine here: the dashboard must never start a gm.py engine
+    # implicitly, or it would race the Telegram-bot engine on inbox.db
+    # and produce duplicate replies. The debug terminal is started only
+    # by an explicit POST /start_mission.
     if org_id not in active_terminals or active_terminals[org_id]["process"].poll() is not None:
-        boot_engine(org_id)
+        raise HTTPException(
+            status_code=409,
+            detail="No debug terminal running. Click 'Start Debug Terminal' to start one.",
+        )
 
     async def event_generator():
         while org_id not in active_terminals:
