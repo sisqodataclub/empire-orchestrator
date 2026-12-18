@@ -821,6 +821,21 @@ async def list_session_cookies(org: Organization = Depends(get_current_org), db:
     return {"cookies": [_cookie_to_dict(c) for c in rows]}
 
 
+@router.get("/session-cookies/grouped")
+async def list_session_cookies_grouped(org: Organization = Depends(get_current_org), db: Session = Depends(get_db)):
+    """Group the org's session cookies by domain (website)."""
+    rows = db.query(SessionCookie).filter(SessionCookie.org_id == org.id).order_by(SessionCookie.domain.asc(), SessionCookie.name.asc()).all()
+    groups = {}
+    for c in rows:
+        dom = (c.domain or "(unknown)").strip() or "(unknown)"
+        groups.setdefault(dom, []).append(_cookie_to_dict(c))
+    domains = [
+        {"domain": d, "count": len(items), "cookies": items}
+        for d, items in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))
+    ]
+    return {"domains": domains, "total": len(rows)}
+
+
 @router.post("/session-cookies")
 async def upload_session_cookie(req: CookieUploadRequest, org: Organization = Depends(get_current_org), db: Session = Depends(get_db)):
     exp = None
