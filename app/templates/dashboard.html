@@ -703,6 +703,9 @@
             });
         }
 
+        // Read-only debug terminal view. Only connect after the user has
+        // explicitly clicked "Start Debug Terminal" — never on page load,
+        // so opening the dashboard cannot boot a second engine on inbox.db.
         function connectTerminalStream() {
             if (eventSource) { eventSource.close(); eventSource = null; }
             eventSource = new EventSource('/api/v1/stream_terminal');
@@ -713,7 +716,9 @@
                 }
             };
             eventSource.onerror = function() {
-                setTimeout(connectTerminalStream, 2000);
+                // Terminal not running (409) or stream dropped — do not
+                // auto-reconnect; the user must click Start Debug Terminal.
+                if (eventSource) { eventSource.close(); eventSource = null; }
             };
         }
 
@@ -839,6 +844,7 @@
                 const result = await resp.json();
                 if (result.status === 'started') {
                     status.textContent = '✅ Started. Check terminal.';
+                    connectTerminalStream();
                 } else {
                     status.textContent = '❌ Failed to start.';
                 }
@@ -1315,7 +1321,9 @@
         window.addEventListener('load', function() {
             initChat();
             initTerminal();
-            connectTerminalStream();
+            // NOTE: connectTerminalStream() is deliberately NOT called here.
+            // Opening the dashboard must not start a debug engine; the
+            // stream is opened only after the user clicks Start Debug Terminal.
             attachClickHandlers();
             loadTelegramConfig();
             loadFiles('');
