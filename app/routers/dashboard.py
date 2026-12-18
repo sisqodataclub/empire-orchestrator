@@ -787,6 +787,7 @@ class CookieUploadRequest(BaseModel):
     secure: bool = False
     sameSite: Optional[str] = None
     expirationDate: Optional[float] = None
+    account_label: Optional[str] = None
 
 
 class CookieDeleteRequest(BaseModel):
@@ -812,6 +813,7 @@ def _cookie_to_dict(c: SessionCookie) -> dict:
         "expirationDate": exp.timestamp() if exp else None,
         "expiry_status": status,
         "created_at": c.created_at.isoformat() if c.created_at else None,
+        "account_label": getattr(c, "account_label", None),
     }
 
 
@@ -829,10 +831,13 @@ async def list_session_cookies_grouped(org: Organization = Depends(get_current_o
     for c in rows:
         dom = (c.domain or "(unknown)").strip() or "(unknown)"
         groups.setdefault(dom, []).append(_cookie_to_dict(c))
-    domains = [
-        {"domain": d, "count": len(items), "cookies": items}
-        for d, items in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))
-    ]
+    domains = []
+    for d, items in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0].lower())):
+        accts = {}
+        for it in items:
+            lab = it.get("account_label") or "(unlabelled)"
+            accts[lab] = accts.get(lab, 0) + 1
+        domains.append({"domain": d, "count": len(items), "accounts": [{"account_label": k, "count": v} for k, v in sorted(accts.items())], "cookies": items})
     return {"domains": domains, "total": len(rows)}
 
 
@@ -854,6 +859,7 @@ async def upload_session_cookie(req: CookieUploadRequest, org: Organization = De
         secure=bool(req.secure),
         same_site=req.sameSite,
         expiration_date=exp,
+        account_label=req.account_label,
     )
     db.add(c)
     db.commit()
