@@ -25,6 +25,7 @@ proceeds normally. A broken guard must not silence the system.
 """
 import logging
 import os
+import re
 from typing import List, Optional, Union
 
 from orchestration.inbox_db import InboxDB
@@ -32,6 +33,62 @@ from orchestration.inbox_db import InboxDB
 logger = logging.getLogger(__name__)
 
 _inbox: Optional[InboxDB] = None
+
+# ── Instant pattern watcher ──────────────────────────────────────────
+# When the CEO sends a message to the user whose body matches a
+# stuck/uncertainty pattern, immediately drop a nudge into the CEO's
+# inbox telling it to review previous messages and its tool-call log.
+# Fires at send time — no polling window.
+_PATTERN_WATCHER_PATTERNS = [
+    r"i can'?t",
+    r"i cannot",
+    r"unable to",
+    r"don'?t have access",
+    r"don'?t have (the )?(credentials|permission)",
+    r"i don'?t know",
+    r"not sure how",
+    r"deadlock",
+    r"failed to",
+]
+_PATTERN_WATCHER_RE = [re.compile(p, re.IGNORECASE) for p in _PATTERN_WATCHER_PATTERNS]
+
+
+def _maybe_nudge(sender: str, thread: str, body: str) -> None:
+    """Fail-open: if the CEO just sent a stuck/uncertainty message to
+    the user, write a nudge row into the CEO inbox right now."""
+    try:
+        if sender != "ceo":
+            return
+        if not (thread or "").startswith("user_"):
+            return
+        if not body:
+            return
+        matched = None
+        for rx in _PATTERN_WATCHER_RE:
+            if rx.search(body):
+                matched = rx.pattern
+                break
+        if matched is None:
+            return
+        _db().add_message(
+            thread_id="ceo",
+            direction="IN",
+            body=(
+                "[PATTERN WATCHER] Your last message to " + thread +
+                " matched a stuck/uncertainty pattern (" + matched +
+                "). Before proceeding, review your previous messages "
+                "and your tool-call log to see whether you have already "
+                "done this or can do it. Then continue."
+            ),
+            sender="__pattern_watcher__",
+            recipient="ceo",
+            status="NEW",
+            attachments=None,
+            parent_message_id=None,
+        )
+        logger.info("pattern_watcher: nudged CEO (pattern=%s)", matched)
+    except Exception:
+        logger.exception("pattern_watcher: nudge failed (fail-open)")
 
 
 def init(db_path: str) -> None:
@@ -171,7 +228,7 @@ def send(
                 _handle_block(sender, thread, block, guard)
                 return BlockedSend(block)
 
-    return _db().add_message(
+    _msg_id = _db().add_message(
         thread_id=thread,
         direction="IN",
         body=body,
@@ -181,6 +238,8 @@ def send(
         attachments=attachments,
         parent_message_id=parent_id,
     )
+    _maybe_nudge(sender, thread, body)
+    return _msg_id
 
 
 # ══════════════════════════════════════════════════════════════════════
