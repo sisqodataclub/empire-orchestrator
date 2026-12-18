@@ -632,6 +632,42 @@
                 <div class="memory-item"><div class="key">📁 ChromaDB collections</div><div class="value" id="memChroma">$collections</div></div>
             </div>
         </div>
+        <!-- Session Cookies -->
+        <div class="section">
+            <h2>🍪 Session Cookies</h2>
+            <div class="table-responsive">
+                <table>
+                    <thead><tr><th>Name</th><th>Domain</th><th>Path</th><th>Expiry</th><th>Flags</th><th>Actions</th></tr></thead>
+                    <tbody id="cookieRows"><tr><td colspan="6">Loading…</td></tr></tbody>
+                </table>
+            </div>
+            <div style="margin-top:12px;">
+                <button class="btn btn-secondary btn-sm" id="toggleCookieFormBtn">＋ Add Cookie</button>
+            </div>
+            <div id="cookieForm" style="display:none; margin-top:12px;">
+                <div class="form-group">
+                    <label>Paste cookie JSON (array of cookies) or fill fields below</label>
+                    <textarea id="cookiePaste" placeholder='[{"name":"...","domain":".example.com","path":"/","value":"...","httpOnly":true,"secure":true,"sameSite":"Lax","expirationDate":1234567890}]'></textarea>
+                </div>
+                <div class="inline-flex">
+                    <input type="text" id="cookieName" placeholder="Name" />
+                    <input type="text" id="cookieDomain" placeholder="Domain (e.g. .example.com)" />
+                    <input type="text" id="cookiePath" placeholder="Path" value="/" />
+                    <input type="text" id="cookieValue" placeholder="Value" />
+                </div>
+                <div class="inline-flex" style="margin-top:8px;">
+                    <label><input type="checkbox" id="cookieHttpOnly" /> HttpOnly</label>
+                    <label><input type="checkbox" id="cookieSecure" /> Secure</label>
+                    <input type="text" id="cookieSameSite" placeholder="SameSite (Lax/Strict/None)" />
+                    <input type="text" id="cookieExpiry" placeholder="Expiry (unix seconds, optional)" />
+                </div>
+                <div class="inline-flex" style="margin-top:8px;">
+                    <button class="btn btn-primary btn-sm" id="saveCookieBtn">💾 Save Cookie</button>
+                    <span id="cookieStatus" style="color:#8b949e; font-size:0.85rem;"></span>
+                </div>
+            </div>
+        </div>
+
     </div>
 
     <!-- Modals -->
@@ -1318,6 +1354,103 @@
             }
         });
 
+
+        // -------- Session Cookies --------
+        function cookieExpiryLabel(c) {
+            if (c.expirationDate === null || c.expirationDate === undefined) return 'session';
+            if (c.expiry_status === 'expired') return 'expired';
+            return 'valid until ' + new Date(c.expirationDate * 1000).toLocaleString();
+        }
+
+        async function loadCookies() {
+            const tbody = document.getElementById('cookieRows');
+            if (!tbody) return;
+            try {
+                const resp = await fetch('/api/v1/session-cookies');
+                if (!resp.ok) { tbody.innerHTML = '<tr><td colspan="6">Failed to load cookies</td></tr>'; return; }
+                const data = await resp.json();
+                const cookies = data.cookies || [];
+                if (!cookies.length) { tbody.innerHTML = '<tr><td colspan="6">No cookies stored.</td></tr>'; return; }
+                tbody.innerHTML = cookies.map(c => {
+                    const flags = [c.httpOnly ? 'HttpOnly' : '', c.secure ? 'Secure' : '', c.sameSite ? 'SameSite=' + c.sameSite : ''].filter(Boolean).join(', ') || '—';
+                    return `<tr>
+                        <td><strong>${c.name}</strong></td>
+                        <td>${c.domain}</td>
+                        <td>${c.path}</td>
+                        <td>${cookieExpiryLabel(c)}</td>
+                        <td>${flags}</td>
+                        <td><button class="btn btn-danger btn-sm" onclick="deleteCookie('${c.id}')">🗑 Delete</button></td>
+                    </tr>`;
+                }).join('');
+            } catch (e) {
+                tbody.innerHTML = '<tr><td colspan="6">Failed to load cookies</td></tr>';
+            }
+        }
+
+        async function deleteCookie(id) {
+            const resp = await fetch('/api/v1/session-cookies/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id })
+            });
+            if (resp.ok) loadCookies();
+        }
+
+        async function saveCookie() {
+            const status = document.getElementById('cookieStatus');
+            const paste = (document.getElementById('cookiePaste').value || '').trim();
+            let payloads = [];
+            if (paste) {
+                try {
+                    const parsed = JSON.parse(paste);
+                    payloads = Array.isArray(parsed) ? parsed : [parsed];
+                } catch (e) {
+                    status.textContent = 'Invalid JSON';
+                    return;
+                }
+            } else {
+                const name = document.getElementById('cookieName').value.trim();
+                const domain = document.getElementById('cookieDomain').value.trim();
+                const value = document.getElementById('cookieValue').value;
+                if (!name || !domain || !value) { status.textContent = 'Name, domain and value are required'; return; }
+                const expRaw = document.getElementById('cookieExpiry').value.trim();
+                payloads = [{
+                    name, domain, value,
+                    path: document.getElementById('cookiePath').value.trim() || '/',
+                    httpOnly: document.getElementById('cookieHttpOnly').checked,
+                    secure: document.getElementById('cookieSecure').checked,
+                    sameSite: document.getElementById('cookieSameSite').value.trim() || null,
+                    expirationDate: expRaw ? parseFloat(expRaw) : null
+                }];
+            }
+            status.textContent = 'Saving…';
+            let ok = 0;
+            for (const p of payloads) {
+                const resp = await fetch('/api/v1/session-cookies', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(p)
+                });
+                if (resp.ok) ok++;
+            }
+            status.textContent = ok + ' cookie(s) saved';
+            document.getElementById('cookiePaste').value = '';
+            loadCookies();
+        }
+
+        function initCookies() {
+            const toggle = document.getElementById('toggleCookieFormBtn');
+            const form = document.getElementById('cookieForm');
+            if (toggle && form) {
+                toggle.addEventListener('click', function() {
+                    form.style.display = form.style.display === 'none' ? '' : 'none';
+                });
+            }
+            const save = document.getElementById('saveCookieBtn');
+            if (save) save.addEventListener('click', saveCookie);
+            loadCookies();
+        }
+
         window.addEventListener('load', function() {
             initChat();
             initTerminal();
@@ -1327,6 +1460,7 @@
             attachClickHandlers();
             loadTelegramConfig();
             loadFiles('');
+            initCookies();
         });
 
         window.addEventListener('resize', function() {
