@@ -12,6 +12,7 @@ class Organization(Base):
     name = Column(String, nullable=False)
     api_key = Column(String, unique=True, index=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+    account_label = Column(String, nullable=True, index=True)
     ceo_name = Column(String, nullable=True)
 
     @staticmethod
@@ -34,3 +35,4 @@ class SessionCookie(Base):
     same_site = Column(String, nullable=True)
     expiration_date = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    account_label = Column(String, nullable=True, index=True)
