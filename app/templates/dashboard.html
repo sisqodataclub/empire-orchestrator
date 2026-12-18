@@ -649,7 +649,7 @@
                 </div>
                 <div class="table-responsive">
                     <table>
-                        <thead><tr><th>Name</th><th>Path</th><th>Expiry</th><th>Flags</th><th>Actions</th></tr></thead>
+                        <thead><tr><th>Name</th><th>Account</th><th>Path</th><th>Expiry</th><th>Flags</th><th>Actions</th></tr></thead>
                         <tbody id="cookieRows"></tbody>
                     </table>
                 </div>
@@ -1415,9 +1415,10 @@
             const tbody = document.getElementById('cookieRows');
             title.textContent = domain + ' — ' + group.count + ' cookie(s)';
             tbody.innerHTML = group.cookies.map(c => {
+                const acct = c.account_label ? '<span style="color:#f0b429;font-size:0.8rem;margin-left:6px;">[' + escHtml(c.account_label) + ']</span>' : '';
                 const flags = [c.httpOnly ? 'HttpOnly' : '', c.secure ? 'Secure' : '', c.sameSite ? 'SameSite=' + c.sameSite : ''].filter(Boolean).join(', ') || '—';
                 return `<tr>
-                    <td><strong>${escHtml(c.name)}</strong></td>
+                    <td><strong>${escHtml(c.name)}</strong></td><td>${c.account_label ? escHtml(c.account_label) : '—'}</td>
                     <td>${escHtml(c.path)}</td>
                     <td>${escHtml(cookieExpiryLabel(c))}</td>
                     <td>${escHtml(flags)}</td>
