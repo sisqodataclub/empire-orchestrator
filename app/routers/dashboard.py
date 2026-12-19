@@ -26,6 +26,7 @@ from app.config import settings
 from app.services.workspace import ensure_tenant_workspace
 from telegram_db import add_bot_config, update_bot_config, get_bot_config
 import subprocess
+from app.services import server_browser
 
 router = APIRouter()
 active_terminals = {}
@@ -799,6 +800,25 @@ class CookieImportRequest(BaseModel):
     account_label: str
 
 
+class ServerBrowserStartRequest(BaseModel):
+    site_url: str
+    account_label: str
+
+
+class ServerBrowserActionRequest(BaseModel):
+    action: str
+    selector: Optional[str] = None
+    text: Optional[str] = None
+    x: Optional[float] = None
+    y: Optional[float] = None
+    url: Optional[str] = None
+
+
+class ServerBrowserFinishRequest(BaseModel):
+    session_id: str
+    account_label: Optional[str] = None
+
+
 def _cookie_to_dict(c: SessionCookie) -> dict:
     exp = c.expiration_date
     if exp is None:
@@ -954,6 +974,112 @@ async def delete_session_cookie(req: CookieDeleteRequest, org: Organization = De
     db.delete(c)
     db.commit()
     return {"status": "deleted"}
+
+
+# -------- Server-side browser login (real Chromium in the container) --------
+@router.post("/dashboard/browser/start")
+async def server_browser_start(req: ServerBrowserStartRequest, org: Organization = Depends(get_current_org)):
+    site_url = (req.site_url or "").strip()
+    label = (req.account_label or "").strip()
+    if not site_url:
+        raise HTTPException(status_code=400, detail="site_url is required")
+    if not label:
+        raise HTTPException(status_code=400, detail="account_label is required")
+    server_browser.cleanup_old_sessions()
+    sess = server_browser.create_session(site_url, label)
+    return {"session_id": sess.id, "status": sess.status, "account_label": label}
+
+
+@router.get("/dashboard/browser/{session_id}/state")
+async def server_browser_state(session_id: str, org: Organization = Depends(get_current_org)):
+    sess = server_browser.get_session(session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Browser session not found")
+    png, err = sess.screenshot()
+    return {
+        "session_id": sess.id,
+        "status": sess.status,
+        "error": sess.error or err,
+        "url": sess.current_url(),
+        "account_label": sess.account_label,
+        "screenshot": png,
+    }
+
+
+@router.post("/dashboard/browser/{session_id}/action")
+async def server_browser_action(session_id: str, req: ServerBrowserActionRequest, org: Organization = Depends(get_current_org)):
+    sess = server_browser.get_session(session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Browser session not found")
+    res = sess.interact(req.action, selector=req.selector, text=req.text, x=req.x, y=req.y, url=req.url)
+    png, err = sess.screenshot()
+    res["screenshot"] = png
+    res["url"] = sess.current_url()
+    res["status"] = sess.status
+    if err and not res.get("error"):
+        res["error"] = err
+    return res
+
+
+@router.post("/dashboard/browser/finish")
+async def server_browser_finish(req: ServerBrowserFinishRequest, org: Organization = Depends(get_current_org), db: Session = Depends(get_db)):
+    """Capture the live browser's cookies and upsert them into session_cookies."""
+    sess = server_browser.get_session(req.session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Browser session not found")
+    label = (req.account_label or sess.account_label or "").strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="account_label is required")
+    cookies = sess.get_cookies() or []
+    saved = 0
+    for raw in cookies:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        domain = str(raw.get("domain") or "").strip()
+        if not name or not domain:
+            continue
+        path = str(raw.get("path") or "/").strip() or "/"
+        value = raw.get("value")
+        value = "" if value is None else str(value)
+        same_site = raw.get("sameSite")
+        exp = _parse_cookie_expiry(raw.get("expirationDate"))
+        existing = db.query(SessionCookie).filter(
+            SessionCookie.org_id == org.id,
+            SessionCookie.domain == domain,
+            SessionCookie.name == name,
+            SessionCookie.path == path,
+        ).first()
+        if existing:
+            existing.value = value
+            existing.http_only = bool(raw.get("httpOnly", False))
+            existing.secure = bool(raw.get("secure", False))
+            existing.same_site = same_site
+            existing.expiration_date = exp
+            existing.account_label = label
+        else:
+            db.add(SessionCookie(
+                org_id=org.id,
+                name=name,
+                domain=domain,
+                path=path,
+                value=value,
+                http_only=bool(raw.get("httpOnly", False)),
+                secure=bool(raw.get("secure", False)),
+                same_site=same_site,
+                expiration_date=exp,
+                account_label=label,
+            ))
+        saved += 1
+    db.commit()
+    server_browser.close_session(req.session_id)
+    return {"status": "captured", "count": saved, "account_label": label}
+
+
+@router.post("/dashboard/browser/{session_id}/close")
+async def server_browser_close(session_id: str, org: Organization = Depends(get_current_org)):
+    ok = server_browser.close_session(session_id)
+    return {"status": "closed" if ok else "not_found"}
 
 
 # -------- Load HTML template from file --------
