@@ -8,6 +8,8 @@ returned so the dashboard can upsert them into session_cookies.
 """
 import asyncio
 import base64
+import os
+import sqlite3
 import threading
 import time
 import uuid
@@ -140,12 +142,67 @@ class BrowserSession:
 _sessions = {}
 _sessions_lock = threading.Lock()
 
+DB_PATH = os.environ.get("BROWSER_SESSIONS_DB", "/app/data/workspaces/browser_sessions.db")
+
+
+def _db_conn():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS browser_sessions ("
+        "id TEXT PRIMARY KEY, site_url TEXT, account_label TEXT, "
+        "created_at REAL, status TEXT, error TEXT, last_url TEXT)"
+    )
+    return conn
+
+
+def _db_upsert(sess):
+    try:
+        conn = _db_conn()
+        with conn:
+            conn.execute(
+                "INSERT INTO browser_sessions (id, site_url, account_label, created_at, status, error, last_url) "
+                "VALUES (?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET site_url=excluded.site_url, "
+                "account_label=excluded.account_label, created_at=excluded.created_at, "
+                "status=excluded.status, error=excluded.error, last_url=excluded.last_url",
+                (sess.id, sess.site_url, sess.account_label, sess.created_at,
+                 sess.status, sess.error, sess.current_url()),
+            )
+        conn.close()
+    except Exception:
+        pass
+
+
+def _db_delete(sid):
+    try:
+        conn = _db_conn()
+        with conn:
+            conn.execute("DELETE FROM browser_sessions WHERE id=?", (sid,))
+        conn.close()
+    except Exception:
+        pass
+
+
+def _db_get(sid):
+    try:
+        conn = _db_conn()
+        row = conn.execute(
+            "SELECT id, site_url, account_label, created_at, status, error, last_url "
+            "FROM browser_sessions WHERE id=?", (sid,)
+        ).fetchone()
+        conn.close()
+        return row
+    except Exception:
+        return None
+
 
 def create_session(site_url, account_label):
     sid = uuid.uuid4().hex[:12]
     sess = BrowserSession(sid, site_url, account_label)
     with _sessions_lock:
         _sessions[sid] = sess
+    _db_upsert(sess)
     t = threading.Thread(target=sess.start, daemon=True)
     t.start()
     return sess
@@ -153,7 +210,19 @@ def create_session(site_url, account_label):
 
 def get_session(sid):
     with _sessions_lock:
-        return _sessions.get(sid)
+        sess = _sessions.get(sid)
+    if sess is not None:
+        return sess
+    row = _db_get(sid)
+    if not row:
+        return None
+    restored = BrowserSession(row[0], row[1], row[2])
+    restored.created_at = row[3]
+    restored.status = row[4] or "error"
+    restored.error = row[5]
+    with _sessions_lock:
+        _sessions[sid] = restored
+    return restored
 
 
 def close_session(sid):
@@ -163,6 +232,7 @@ def close_session(sid):
     sess.close()
     with _sessions_lock:
         _sessions.pop(sid, None)
+    _db_delete(sid)
     return True
 
 
@@ -172,3 +242,10 @@ def cleanup_old_sessions(max_age=1800):
         stale = [sid for sid, s in _sessions.items() if now - s.created_at > max_age]
     for sid in stale:
         close_session(sid)
+    try:
+        conn = _db_conn()
+        with conn:
+            conn.execute("DELETE FROM browser_sessions WHERE created_at < ?", (now - max_age,))
+        conn.close()
+    except Exception:
+        pass
