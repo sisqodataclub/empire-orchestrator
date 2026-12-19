@@ -679,6 +679,33 @@
                     <span id="cookieStatus" style="color:#8b949e; font-size:0.85rem;"></span>
                 </div>
             </div>
+
+            <!-- Login & Capture Cookies (guided) -->
+            <div id="cookieLoginCapture" style="margin-top:18px; padding-top:14px; border-top:1px solid #30363d;">
+                <h3 style="margin:0 0 6px;">🔐 Login &amp; Capture Cookies</h3>
+                <p style="color:#8b949e; font-size:0.85rem; margin:0 0 10px;">
+                    This dashboard container has no browser, so log in on your own machine with the helper below, then import the exported cookies here.
+                </p>
+                <div class="inline-flex">
+                    <input type="text" id="captureSiteUrl" placeholder="Site URL (e.g. https://search.google.com/search-console)" />
+                    <input type="text" id="captureAccountLabel" placeholder="Account label (e.g. equivaiconic.co.uk)" />
+                </div>
+                <div style="margin-top:8px; background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:8px 10px; font-family:monospace; font-size:0.8rem; color:#c9d1d9;">
+                    Run on your machine: <span id="captureCommand">python services/cookie_login.py &lt;site_url&gt; cookies_login.json</span>
+                </div>
+                <div class="inline-flex" style="margin-top:8px;">
+                    <input type="file" id="captureFile" accept=".json,application/json" />
+                </div>
+                <div class="form-group" style="margin-top:8px;">
+                    <label>Or paste the exported cookie JSON here</label>
+                    <textarea id="capturePaste" placeholder='[{"name":"...","domain":".example.com","path":"/","value":"..."}]'></textarea>
+                </div>
+                <div class="inline-flex" style="margin-top:8px;">
+                    <button class="btn btn-primary btn-sm" id="captureImportBtn">📥 Import Captured Cookies</button>
+                    <span id="captureStatus" style="color:#8b949e; font-size:0.85rem;"></span>
+                </div>
+                <div id="captureSuccess" style="display:none; margin-top:8px; color:#2ea043; font-size:0.85rem;"></div>
+            </div>
         </div>
 
     </div>
@@ -1488,6 +1515,61 @@
             loadCookies();
         }
 
+        function updateCaptureCommand() {
+            const url = (document.getElementById('captureSiteUrl').value || '').trim() || '<site_url>';
+            const cmd = document.getElementById('captureCommand');
+            if (cmd) cmd.textContent = 'python services/cookie_login.py ' + url + ' cookies_login.json';
+        }
+
+        async function importCapturedCookies() {
+            const status = document.getElementById('captureStatus');
+            const success = document.getElementById('captureSuccess');
+            const label = (document.getElementById('captureAccountLabel').value || '').trim();
+            if (!label) { status.textContent = 'Account label is required'; return; }
+
+            let rawText = (document.getElementById('capturePaste').value || '').trim();
+            const fileInput = document.getElementById('captureFile');
+            if (!rawText && fileInput && fileInput.files && fileInput.files.length) {
+                rawText = await fileInput.files[0].text();
+            }
+            if (!rawText) { status.textContent = 'Choose a file or paste cookie JSON'; return; }
+
+            let cookies;
+            try {
+                const parsed = JSON.parse(rawText);
+                cookies = Array.isArray(parsed) ? parsed : [parsed];
+            } catch (e) {
+                status.textContent = 'Invalid JSON';
+                return;
+            }
+
+            status.textContent = 'Importing…';
+            const resp = await fetch('/api/v1/dashboard/cookies/import', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cookies: cookies, account_label: label })
+            });
+            if (!resp.ok) {
+                status.textContent = 'Import failed (' + resp.status + ')';
+                return;
+            }
+            const data = await resp.json();
+            status.textContent = '';
+            success.style.display = '';
+            success.textContent = '✅ Imported ' + (data.count != null ? data.count : cookies.length) + ' cookie(s) for account "' + label + '".';
+            document.getElementById('capturePaste').value = '';
+            if (fileInput) fileInput.value = '';
+            loadCookies();
+        }
+
+        function initCookieCapture() {
+            const urlInput = document.getElementById('captureSiteUrl');
+            if (urlInput) urlInput.addEventListener('input', updateCaptureCommand);
+            const btn = document.getElementById('captureImportBtn');
+            if (btn) btn.addEventListener('click', importCapturedCookies);
+            updateCaptureCommand();
+        }
+
         function initCookies() {
             const toggle = document.getElementById('toggleCookieFormBtn');
             const form = document.getElementById('cookieForm');
@@ -1511,6 +1593,7 @@
             loadTelegramConfig();
             loadFiles('');
             initCookies();
+            initCookieCapture();
         });
 
         window.addEventListener('resize', function() {
