@@ -61,6 +61,9 @@ RUN pip install --no-cache-dir --upgrade pip \
         --extra-index-url https://download.pytorch.org/whl/cpu \
         -r requirements.txt
 
+# Install Chromium + system deps for the in-dashboard server-side browser login
+RUN python -m playwright install --with-deps chromium
+
 # ── 3. New multi-tenant API ───────────────────────────────────────────────────
 FROM deps AS api-new
 

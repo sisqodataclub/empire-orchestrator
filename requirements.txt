@@ -81,3 +81,6 @@ rich
 # if Selenium isn't available. Include it if you want the JS-rendered path.
 selenium
 twilio
+
+# --- Server-side browser (in-dashboard login) ---------------------------------
+playwright>=1.40
