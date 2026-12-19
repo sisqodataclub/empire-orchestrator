@@ -794,6 +794,11 @@ class CookieDeleteRequest(BaseModel):
     id: str
 
 
+class CookieImportRequest(BaseModel):
+    cookies: list
+    account_label: str
+
+
 def _cookie_to_dict(c: SessionCookie) -> dict:
     exp = c.expiration_date
     if exp is None:
@@ -865,6 +870,80 @@ async def upload_session_cookie(req: CookieUploadRequest, org: Organization = De
     db.commit()
     db.refresh(c)
     return {"status": "created", "cookie": _cookie_to_dict(c)}
+
+
+def _parse_cookie_expiry(raw):
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+    except Exception:
+        return None
+    if val <= 0:
+        return None
+    try:
+        return datetime.utcfromtimestamp(val)
+    except Exception:
+        return None
+
+
+@router.post("/dashboard/cookies/import")
+async def import_session_cookies(req: CookieImportRequest, org: Organization = Depends(get_current_org), db: Session = Depends(get_db)):
+    """Bulk-import cookies exported by the guided login helper.
+
+    Upserts into session_cookies keyed by (org_id, domain, name, path) and
+    tags every imported row with the supplied account_label.
+    """
+    label = (req.account_label or "").strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="account_label is required")
+    if not isinstance(req.cookies, list) or not req.cookies:
+        raise HTTPException(status_code=400, detail="cookies must be a non-empty list")
+
+    saved = 0
+    for raw in req.cookies:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        domain = str(raw.get("domain") or "").strip()
+        if not name or not domain:
+            continue
+        path = str(raw.get("path") or "/").strip() or "/"
+        value = raw.get("value")
+        value = "" if value is None else str(value)
+        same_site = raw.get("sameSite")
+        exp = _parse_cookie_expiry(raw.get("expirationDate"))
+
+        existing = db.query(SessionCookie).filter(
+            SessionCookie.org_id == org.id,
+            SessionCookie.domain == domain,
+            SessionCookie.name == name,
+            SessionCookie.path == path,
+        ).first()
+        if existing:
+            existing.value = value
+            existing.http_only = bool(raw.get("httpOnly", False))
+            existing.secure = bool(raw.get("secure", False))
+            existing.same_site = same_site
+            existing.expiration_date = exp
+            existing.account_label = label
+        else:
+            db.add(SessionCookie(
+                org_id=org.id,
+                name=name,
+                domain=domain,
+                path=path,
+                value=value,
+                http_only=bool(raw.get("httpOnly", False)),
+                secure=bool(raw.get("secure", False)),
+                same_site=same_site,
+                expiration_date=exp,
+                account_label=label,
+            ))
+        saved += 1
+
+    db.commit()
+    return {"status": "imported", "count": saved, "account_label": label}
 
 
 @router.post("/session-cookies/delete")
