@@ -680,6 +680,35 @@
                 </div>
             </div>
 
+            <!-- Server-side Browser Login (real Chromium in the container) -->
+            <div id="serverBrowserSection" style="margin-top:18px; padding-top:14px; border-top:1px solid #30363d;">
+                <h3 style="margin:0 0 6px;">🌐 Server-Side Browser Login</h3>
+                <p style="color:#8b949e; font-size:0.85rem; margin:0 0 10px;">
+                    Opens a real Chromium browser inside the dashboard container. Log in to the site from any device, then click Finish to save the cookies automatically.
+                </p>
+                <div class="inline-flex">
+                    <input type="text" id="sbSiteUrl" placeholder="Site URL (e.g. https://search.google.com/search-console)" />
+                    <input type="text" id="sbAccountLabel" placeholder="Account label (e.g. equivaiconic.co.uk)" />
+                    <button class="btn btn-primary btn-sm" id="sbStartBtn">▶ Start Browser</button>
+                </div>
+                <div id="sbStatus" style="margin-top:8px; color:#8b949e; font-size:0.85rem;"></div>
+                <div id="sbViewer" style="display:none; margin-top:10px;">
+                    <div style="background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:6px; overflow:auto; max-height:520px;">
+                        <img id="sbScreenshot" style="max-width:100%; display:block; cursor:crosshair;" alt="Browser view" />
+                    </div>
+                    <div class="inline-flex" style="margin-top:8px; flex-wrap:wrap;">
+                        <input type="text" id="sbUrlInput" placeholder="Go to URL..." style="min-width:260px;" />
+                        <button class="btn btn-secondary btn-sm" id="sbGoBtn">Go</button>
+                        <button class="btn btn-secondary btn-sm" id="sbBackBtn">Back</button>
+                        <button class="btn btn-secondary btn-sm" id="sbRefreshBtn">Refresh</button>
+                        <button class="btn btn-primary btn-sm" id="sbFinishBtn">✅ I'm logged in — Save Cookies</button>
+                        <button class="btn btn-secondary btn-sm" id="sbCloseBtn">Close Browser</button>
+                    </div>
+                    <div style="margin-top:8px; color:#8b949e; font-size:0.8rem;">Click on the screenshot to click in the page. Use Go to navigate (e.g. to the login page).</div>
+                </div>
+                <div id="sbSuccess" style="display:none; margin-top:8px; color:#2ea043; font-size:0.85rem;"></div>
+            </div>
+
             <!-- Login & Capture Cookies (guided) -->
             <div id="cookieLoginCapture" style="margin-top:18px; padding-top:14px; border-top:1px solid #30363d;">
                 <h3 style="margin:0 0 6px;">🔐 Login &amp; Capture Cookies</h3>
@@ -1562,6 +1591,100 @@
             loadCookies();
         }
 
+        let sbSessionId = null;
+        let sbPollTimer = null;
+
+        function sbSetStatus(t) { const el=document.getElementById('sbStatus'); if(el) el.textContent=t; }
+
+        function sbRender(data) {
+            if (!data) return;
+            if (data.status) sbSetStatus('Status: ' + data.status + (data.url ? ' — ' + data.url : '') + (data.error ? ' — ' + data.error : ''));
+            if (data.screenshot) {
+                const img=document.getElementById('sbScreenshot');
+                if (img) img.src='data:image/png;base64,' + data.screenshot;
+                const v=document.getElementById('sbViewer'); if(v) v.style.display='';
+            }
+            const ui=document.getElementById('sbUrlInput');
+            if (ui && data.url && document.activeElement !== ui) ui.value=data.url;
+        }
+
+        async function sbPoll() {
+            if (!sbSessionId) return;
+            try {
+                const r=await fetch('/api/v1/dashboard/browser/' + sbSessionId + '/state');
+                if (r.ok) sbRender(await r.json());
+            } catch(e) {}
+        }
+
+        async function sbStart() {
+            const site=(document.getElementById('sbSiteUrl').value||'').trim();
+            const label=(document.getElementById('sbAccountLabel').value||'').trim();
+            if (!site || !label) { sbSetStatus('Site URL and account label are required'); return; }
+            sbSetStatus('Starting browser…');
+            const r=await fetch('/api/v1/dashboard/browser/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({site_url:site,account_label:label})});
+            if (!r.ok) { sbSetStatus('Start failed (' + r.status + ')'); return; }
+            const d=await r.json();
+            sbSessionId=d.session_id;
+            document.getElementById('sbViewer').style.display='';
+            document.getElementById('sbSuccess').style.display='none';
+            if (sbPollTimer) clearInterval(sbPollTimer);
+            sbPollTimer=setInterval(sbPoll, 1200);
+            sbPoll();
+        }
+
+        async function sbAction(action, extra) {
+            if (!sbSessionId) return;
+            const body=Object.assign({action:action}, extra||{});
+            const r=await fetch('/api/v1/dashboard/browser/' + sbSessionId + '/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+            if (r.ok) sbRender(await r.json());
+        }
+
+        async function sbFinish() {
+            if (!sbSessionId) return;
+            const label=(document.getElementById('sbAccountLabel').value||'').trim();
+            sbSetStatus('Capturing cookies…');
+            const r=await fetch('/api/v1/dashboard/browser/finish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:sbSessionId,account_label:label})});
+            if (!r.ok) { sbSetStatus('Capture failed (' + r.status + ')'); return; }
+            const d=await r.json();
+            const s=document.getElementById('sbSuccess');
+            s.style.display=''; s.textContent='✅ Saved ' + (d.count != null ? d.count : 0) + ' cookie(s) for account "' + (d.account_label||label) + '".';
+            sbSetStatus('');
+            loadCookies();
+        }
+
+        async function sbClose() {
+            if (sbSessionId) {
+                try { await fetch('/api/v1/dashboard/browser/' + sbSessionId + '/close',{method:'POST'}); } catch(e) {}
+            }
+            sbSessionId=null;
+            if (sbPollTimer) { clearInterval(sbPollTimer); sbPollTimer=null; }
+            const v=document.getElementById('sbViewer'); if(v) v.style.display='none';
+            sbSetStatus('Browser closed.');
+        }
+
+        function initServerBrowser() {
+            const st=document.getElementById('sbStartBtn');
+            if (st) st.addEventListener('click', sbStart);
+            const go=document.getElementById('sbGoBtn');
+            if (go) go.addEventListener('click', function(){ const u=(document.getElementById('sbUrlInput').value||'').trim(); if(u) sbAction('goto',{url:u}); });
+            const bk=document.getElementById('sbBackBtn');
+            if (bk) bk.addEventListener('click', function(){ sbAction('back'); });
+            const rf=document.getElementById('sbRefreshBtn');
+            if (rf) rf.addEventListener('click', function(){ sbPoll(); });
+            const fn=document.getElementById('sbFinishBtn');
+            if (fn) fn.addEventListener('click', sbFinish);
+            const cl=document.getElementById('sbCloseBtn');
+            if (cl) cl.addEventListener('click', sbClose);
+            const img=document.getElementById('sbScreenshot');
+            if (img) img.addEventListener('click', function(ev){
+                if (!sbSessionId) return;
+                const rect=img.getBoundingClientRect();
+                const x=Math.round((ev.clientX-rect.left)*(1280/rect.width));
+                const y=Math.round((ev.clientY-rect.top)*(900/rect.height));
+                sbAction('click_xy',{x:x,y:y});
+            });
+        }
+
         function initCookieCapture() {
             const urlInput = document.getElementById('captureSiteUrl');
             if (urlInput) urlInput.addEventListener('input', updateCaptureCommand);
@@ -1594,6 +1717,7 @@
             loadFiles('');
             initCookies();
             initCookieCapture();
+            initServerBrowser();
         });
 
         window.addEventListener('resize', function() {
