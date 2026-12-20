@@ -34,16 +34,12 @@ services:
         max-file: "3"
 
   # ============================================================
-  # STEEL BROWSER (opt-in — defined but NOT auto-started)
+  # STEEL BROWSER (default service — starts with docker compose up)
   # ============================================================
-  # Has a profile so `docker compose up -d` (no args) skips it.
-  # Start explicitly with: docker compose --profile steel up -d steel-browser
   steel-browser:
     image: ghcr.io/steel-dev/steel-browser:latest
     container_name: steel-browser
     restart: unless-stopped
-    profiles:
-      - steel
     ports:
       - "3000:3000"
       - "9223:9223"
