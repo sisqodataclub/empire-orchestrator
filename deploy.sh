@@ -63,7 +63,7 @@ echo -e "${BLUE}🛠️ Building new image...${NC}"
 docker compose build --no-cache
 
 echo -e "${BLUE}🚀 Starting containers...${NC}"
-docker compose up -d
+docker compose up -d api-new telegram-bot
 
 # 6. Health check (new multi-tenant API on port 8001)
 echo -e "${BLUE}⏳ Waiting for service to become healthy...${NC}"

@@ -1,31 +1,5 @@
 services:
   # ============================================================
-  # OLD SINGLE‑TENANT API (for existing clients)
-  # ============================================================
-  api-old:
-    build:
-      context: .
-      target: api-old
-    container_name: empire-api-old
-    restart: always
-    env_file:
-      - .env
-    ports:
-      - "8003:8000"
-    networks:
-      - proxy_network
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/docs"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "50m"
-        max-file: "3"
-
-  # ============================================================
   # NEW MULTI‑TENANT API (for new clients)
   # ============================================================
   api-new:
@@ -53,6 +27,30 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  # ============================================================
+  # STEEL BROWSER (opt-in — defined but NOT auto-started)
+  # ============================================================
+  # Has a profile so `docker compose up -d` (no args) skips it.
+  # Start explicitly with: docker compose --profile steel up -d steel-browser
+  steel-browser:
+    image: ghcr.io/steel-dev/steel-browser:latest
+    container_name: steel-browser
+    restart: unless-stopped
+    profiles:
+      - steel
+    ports:
+      - "3000:3000"
+      - "9223:9223"
+    volumes:
+      - steel_browser_data:/app/data
+    networks:
+      - proxy_network
     logging:
       driver: "json-file"
       options:
@@ -112,3 +110,6 @@ services:
 networks:
   proxy_network:
     external: true
+
+volumes:
+  steel_browser_data:
