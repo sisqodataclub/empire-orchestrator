@@ -33,23 +33,88 @@ class BrowserSession:
         try:
             from playwright.sync_api import sync_playwright
             self.playwright = sync_playwright().start()
-            self.browser = self.playwright.chromium.launch(
+            # Headed Chromium with a persistent profile so cookies survive restarts.
+            profile_dir = os.environ.get("BROWSER_PROFILE_DIR", "/app/data/workspaces/browser_profiles")
+            os.makedirs(profile_dir, exist_ok=True)
+            user_data_dir = os.path.join(profile_dir, self.id)
+            self.user_data_dir = user_data_dir
+            self.context = self.playwright.chromium.launch_persistent_context(
+                user_data_dir,
                 headless=True,
+                viewport={"width": 1280, "height": 900},
                 args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
             )
-            self.context = self.browser.new_context(
-                viewport={"width": 1280, "height": 900},
-                user_agent=(
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-                ),
-            )
-            self.page = self.context.new_page()
+            self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
             self.page.goto(self.site_url, wait_until="domcontentloaded", timeout=60000)
+            # Wait-for-settle: network idle + key login inputs before marking ready.
+            try:
+                self.page.wait_for_load_state("networkidle", timeout=30000)
+            except Exception:
+                pass
+            try:
+                self.page.wait_for_selector(
+                    "input[type=email], input[type=password], input[name=email], input[name=password], input[type=text]",
+                    timeout=15000,
+                )
+            except Exception:
+                pass
             self.status = "ready"
         except Exception as exc:
             self.status = "error"
             self.error = str(exc)
+
+    def login(self, email, password, email_selector=None, password_selector=None, submit_selector=None):
+        """Explicit login step: fill credentials, submit, wait for navigation/networkidle, save cookies."""
+        with self._lock:
+            if not self.page:
+                return {"ok": False, "error": "Browser not ready"}
+            try:
+                em_sel = email_selector or "input[type=email], input[name=email], input[type=text]"
+                pw_sel = password_selector or "input[type=password], input[name=password]"
+                self.page.wait_for_selector(em_sel, timeout=15000)
+                self.page.fill(em_sel, email or "", timeout=15000)
+                self.page.fill(pw_sel, password or "", timeout=15000)
+                if submit_selector:
+                    self.page.click(submit_selector, timeout=15000)
+                else:
+                    self.page.press(pw_sel, "Enter", timeout=15000)
+                try:
+                    self.page.wait_for_load_state("networkidle", timeout=30000)
+                except Exception:
+                    pass
+                self.page.wait_for_timeout(1000)
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        # save cookies back to SQLite immediately after login
+        self.persist_cookies()
+        return {"ok": True, "url": self.current_url()}
+
+    def persist_cookies(self):
+        """Persist current browser cookies into the SQLite store."""
+        cookies = self.get_cookies()
+        try:
+            conn = _db_conn()
+            with conn:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS session_cookies ("
+                    "session_id TEXT, name TEXT, value TEXT, domain TEXT, path TEXT, "
+                    "httpOnly INTEGER, secure INTEGER, sameSite TEXT, expirationDate REAL, "
+                    "PRIMARY KEY(session_id, name, domain, path))"
+                )
+                for c in cookies:
+                    conn.execute(
+                        "INSERT INTO session_cookies (session_id, name, value, domain, path, httpOnly, secure, sameSite, expirationDate) "
+                        "VALUES (?,?,?,?,?,?,?,?,?) "
+                        "ON CONFLICT(session_id, name, domain, path) DO UPDATE SET value=excluded.value, "
+                        "httpOnly=excluded.httpOnly, secure=excluded.secure, sameSite=excluded.sameSite, expirationDate=excluded.expirationDate",
+                        (self.id, c.get("name"), c.get("value"), c.get("domain"), c.get("path"),
+                         int(c.get("httpOnly", False)), int(c.get("secure", False)),
+                         c.get("sameSite"), c.get("expirationDate")),
+                    )
+            conn.close()
+        except Exception:
+            pass
+        return cookies
 
     def screenshot(self):
         with self._lock:
@@ -59,7 +124,9 @@ class BrowserSession:
                 return None, "Browser not ready"
             try:
                 png = self.page.screenshot(type="png", full_page=False)
-                return base64.b64encode(png).decode("ascii"), None
+                if not png:
+                    return None, "Empty screenshot"
+                return "data:image/png;base64," + base64.b64encode(png).decode("ascii"), None
             except Exception as exc:
                 return None, str(exc)
 
@@ -134,6 +201,10 @@ class BrowserSession:
             try:
                 if self.playwright:
                     self.playwright.stop()
+            except Exception:
+                pass
+            try:
+                self.persist_cookies()
             except Exception:
                 pass
             self.status = "closed"
