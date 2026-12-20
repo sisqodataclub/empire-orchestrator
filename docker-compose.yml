@@ -50,6 +50,7 @@ services:
       - "9223:9223"
     volumes:
       - steel_browser_data:/app/data
+      - ./patches/casting.handler.js:/app/api/build/plugins/browser-socket/casting.handler.js:ro
     networks:
       - proxy_network
     logging:

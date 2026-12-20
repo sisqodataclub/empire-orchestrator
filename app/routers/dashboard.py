@@ -1131,8 +1131,7 @@ async def server_browser_viewer_proxy():
     ws_host = f"ws://{host}:{port}"
     html = html.replace("ws://localhost:3000", ws_host)
     html = html.replace("ws://127.0.0.1:3000", ws_host)
-    if live_session_id:
-        html = html.replace("/v1/sessions/cast", f"/v1/sessions/{live_session_id}/cast")
+
     return HTMLResponse(content=html)
 
 
