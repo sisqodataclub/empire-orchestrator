@@ -26,6 +26,7 @@ import uuid
 
 
 STEEL_BASE_URL = os.environ.get("STEEL_BASE_URL", "").rstrip("/")
+STEEL_PUBLIC_URL = os.environ.get("STEEL_PUBLIC_URL", "http://153.92.208.112:3000").rstrip("/")
 STEEL_TIMEOUT = float(os.environ.get("STEEL_TIMEOUT", "60"))
 
 
@@ -257,8 +258,19 @@ class BrowserSession:
         return self._rewrite_host(ws_url)
 
     def _rewrite_viewer_url(self, viewer_url):
-        """Point an advertised localhost viewer/debug URL at the real Steel host."""
-        return self._rewrite_host(viewer_url)
+        """Point an advertised localhost viewer/debug URL at the browser-reachable Steel host."""
+        if not viewer_url:
+            return viewer_url
+        try:
+            from urllib.parse import urlparse, urlunparse
+            parsed = urlparse(viewer_url)
+            public = urlparse(STEEL_PUBLIC_URL)
+            host = public.hostname or parsed.hostname
+            port = public.port or parsed.port
+            netloc = f"{host}:{port}" if port else host
+            return urlunparse((parsed.scheme or public.scheme or "http", netloc, parsed.path or "/", "", parsed.query, parsed.fragment))
+        except Exception:
+            return self._rewrite_host(viewer_url)
 
     def _rewrite_host(self, url):
         """Rewrite localhost/127.0.0.1 advertised URLs to the real STEEL_BASE_URL host."""
