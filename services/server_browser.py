@@ -16,6 +16,7 @@ does not report 'ready' when the page could not actually be loaded.
 """
 import base64
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -25,9 +26,11 @@ import urllib.request
 import uuid
 
 
+logger = logging.getLogger(__name__)
 STEEL_BASE_URL = os.environ.get("STEEL_BASE_URL", "").rstrip("/")
 STEEL_PUBLIC_URL = os.environ.get("STEEL_PUBLIC_URL", "http://153.92.208.112:3000").rstrip("/")
 STEEL_TIMEOUT = float(os.environ.get("STEEL_TIMEOUT", "60"))
+STEEL_SESSION_TIMEOUT_MS = int(os.environ.get("STEEL_SESSION_TIMEOUT_MS", "900000"))
 
 
 def _db_conn():
@@ -226,6 +229,7 @@ class BrowserSession:
             "dimensions": {"width": 1280, "height": 900},
             # interactive live view: never disable the interactive debug config
             "debugConfig": {"interactive": True},
+            "timeout": STEEL_SESSION_TIMEOUT_MS,
         })
         if status not in (200, 201) or not isinstance(body, dict):
             return False, body.get("error", f"Steel session create failed ({status})")
@@ -588,7 +592,12 @@ class BrowserSession:
                 if self.cdp:
                     self.cdp.close()
                     self.cdp = None
-                _steel_request("DELETE", f"/v1/sessions/{self.steel_session_id}")
+                sid = self.steel_session_id
+                status, body = _steel_request("DELETE", f"/v1/sessions/{sid}")
+                if status == 404:
+                    logger.info("Steel session %s already closed (404); dropping local id", sid)
+                elif status not in (200, 201, 204):
+                    logger.warning("Steel session %s delete returned %s: %s", sid, status, body)
                 self.steel_session_id = None
             if self.context:
                 self.context.close()

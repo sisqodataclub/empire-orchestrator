@@ -40,6 +40,10 @@ services:
     image: ghcr.io/steel-dev/steel-browser:latest
     container_name: steel-browser
     restart: unless-stopped
+    environment:
+      - SESSION_TIMEOUT=900000
+    cpus: 1.0
+    mem_limit: 1536m
     ports:
       - "3000:3000"
       - "9223:9223"
