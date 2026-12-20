@@ -177,7 +177,7 @@ class SteelCDP:
         return res.get("cookies", []) or []
 
     def call_function_on_selector(self, selector, func_body, args=None, timeout=None):
-        """Run a JS function against the first element matching selector.""""
+        """Run a JS function against the first element matching selector."""
         js = (
             "(function(){var el=document.querySelector(%s);"
             "if(!el){return {__missing:true};}"
