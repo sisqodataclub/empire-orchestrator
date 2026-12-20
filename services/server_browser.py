@@ -206,6 +206,8 @@ class BrowserSession:
         self.error = None
         self.backend = None  # "steel" or "playwright"
         self.steel_session_id = None
+        self.debug_url = None
+        self.session_viewer_url = None
         self.cdp = None
         self.playwright = None
         self.browser = None
@@ -221,12 +223,18 @@ class BrowserSession:
         """Create a Steel session, connect over CDP, and navigate."""
         status, body = _steel_request("POST", "/v1/sessions", {
             "dimensions": {"width": 1280, "height": 900},
+            # interactive live view: never disable the interactive debug config
+            "debugConfig": {"interactive": True},
         })
         if status not in (200, 201) or not isinstance(body, dict):
             return False, body.get("error", f"Steel session create failed ({status})")
         sid = body.get("id") or body.get("sessionId") or body.get("session_id")
         if not sid:
             return False, "Steel did not return a session id"
+        # Live interactive viewer URLs returned by Steel (debugUrl / sessionViewerUrl).
+        # These are what the dashboard embeds in an <iframe> for real clicks + typing.
+        self.debug_url = body.get("debugUrl") or body.get("sessionViewerUrl") or body.get("viewerUrl")
+        self.session_viewer_url = body.get("sessionViewerUrl") or self.debug_url
         ws_url = body.get("websocketUrl") or body.get("wsUrl")
         if not ws_url:
             return False, "Steel did not return a websocketUrl"
@@ -277,6 +285,14 @@ class BrowserSession:
         except Exception:
             pass
         self.backend = "playwright"
+
+    def live_view(self):
+        """Return the Steel interactive live-view URLs (None for non-Steel backends)."""
+        return {
+            "debug_url": self.debug_url,
+            "session_viewer_url": self.session_viewer_url,
+            "interactive": bool(self.debug_url or self.session_viewer_url),
+        }
 
     def start(self):
         try:
@@ -538,6 +554,12 @@ class BrowserSession:
 
     def close(self):
         try:
+            # Save cookies/context before tearing the session down.
+            if self.status not in ("closed",) and (self.backend == "steel" and self.cdp):
+                try:
+                    self.persist_cookies()
+                except Exception:
+                    pass
             if self.backend == "steel" and self.steel_session_id:
                 if self.cdp:
                     self.cdp.close()
