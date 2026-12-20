@@ -233,8 +233,8 @@ class BrowserSession:
             return False, "Steel did not return a session id"
         # Live interactive viewer URLs returned by Steel (debugUrl / sessionViewerUrl).
         # These are what the dashboard embeds in an <iframe> for real clicks + typing.
-        self.debug_url = body.get("debugUrl") or body.get("sessionViewerUrl") or body.get("viewerUrl")
-        self.session_viewer_url = body.get("sessionViewerUrl") or self.debug_url
+        self.debug_url = self._rewrite_viewer_url(body.get("debugUrl") or body.get("sessionViewerUrl") or body.get("viewerUrl"))
+        self.session_viewer_url = self._rewrite_viewer_url(body.get("sessionViewerUrl") or self.debug_url)
         ws_url = body.get("websocketUrl") or body.get("wsUrl")
         if not ws_url:
             return False, "Steel did not return a websocketUrl"
@@ -254,16 +254,28 @@ class BrowserSession:
 
     def _rewrite_ws_url(self, ws_url):
         """Point an advertised localhost websocket URL at the real Steel host."""
+        return self._rewrite_host(ws_url)
+
+    def _rewrite_viewer_url(self, viewer_url):
+        """Point an advertised localhost viewer/debug URL at the real Steel host."""
+        return self._rewrite_host(viewer_url)
+
+    def _rewrite_host(self, url):
+        """Rewrite localhost/127.0.0.1 advertised URLs to the real STEEL_BASE_URL host."""
+        if not url:
+            return url
         try:
             from urllib.parse import urlparse, urlunparse
-            parsed = urlparse(ws_url)
+            parsed = urlparse(url)
             base = urlparse(STEEL_BASE_URL)
+            if parsed.hostname not in ("localhost", "127.0.0.1", "0.0.0.0") and not STEEL_BASE_URL:
+                return url
             host = base.hostname or parsed.hostname
             port = base.port or parsed.port
             netloc = f"{host}:{port}" if port else host
-            return urlunparse((parsed.scheme, netloc, parsed.path or "/", "", "", ""))
+            return urlunparse((parsed.scheme, netloc, parsed.path or "/", "", parsed.query, parsed.fragment))
         except Exception:
-            return ws_url
+            return url
 
     def _start_playwright(self):
         """Fallback: local headless Chromium via Playwright."""
