@@ -987,7 +987,15 @@ async def server_browser_start(req: ServerBrowserStartRequest, org: Organization
         raise HTTPException(status_code=400, detail="account_label is required")
     server_browser.cleanup_old_sessions()
     sess = server_browser.create_session(site_url, label)
-    return {"session_id": sess.id, "status": sess.status, "account_label": label}
+    lv = sess.live_view() if hasattr(sess, "live_view") else {}
+    return {
+        "session_id": sess.id,
+        "status": sess.status,
+        "account_label": label,
+        "debug_url": lv.get("debug_url"),
+        "session_viewer_url": lv.get("session_viewer_url"),
+        "interactive": lv.get("interactive", False),
+    }
 
 
 @router.get("/dashboard/browser/{session_id}/state")
@@ -996,6 +1004,7 @@ async def server_browser_state(session_id: str, org: Organization = Depends(get_
     if not sess:
         raise HTTPException(status_code=404, detail="Browser session not found")
     png, err = sess.screenshot()
+    lv = sess.live_view() if hasattr(sess, "live_view") else {}
     return {
         "session_id": sess.id,
         "status": sess.status,
@@ -1003,6 +1012,9 @@ async def server_browser_state(session_id: str, org: Organization = Depends(get_
         "url": sess.current_url(),
         "account_label": sess.account_label,
         "screenshot": png,
+        "debug_url": lv.get("debug_url"),
+        "session_viewer_url": lv.get("session_viewer_url"),
+        "interactive": lv.get("interactive", False),
     }
 
 
