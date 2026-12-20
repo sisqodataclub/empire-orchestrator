@@ -27,6 +27,7 @@ from app.services.workspace import ensure_tenant_workspace
 from telegram_db import add_bot_config, update_bot_config, get_bot_config
 import subprocess
 from services import server_browser
+from app.services.cookie_store import upsert_session_cookies, parse_cookie_expiry
 
 router = APIRouter()
 active_terminals = {}
@@ -919,50 +920,7 @@ async def import_session_cookies(req: CookieImportRequest, org: Organization = D
         raise HTTPException(status_code=400, detail="account_label is required")
     if not isinstance(req.cookies, list) or not req.cookies:
         raise HTTPException(status_code=400, detail="cookies must be a non-empty list")
-
-    saved = 0
-    for raw in req.cookies:
-        if not isinstance(raw, dict):
-            continue
-        name = str(raw.get("name") or "").strip()
-        domain = str(raw.get("domain") or "").strip()
-        if not name or not domain:
-            continue
-        path = str(raw.get("path") or "/").strip() or "/"
-        value = raw.get("value")
-        value = "" if value is None else str(value)
-        same_site = raw.get("sameSite")
-        exp = _parse_cookie_expiry(raw.get("expirationDate"))
-
-        existing = db.query(SessionCookie).filter(
-            SessionCookie.org_id == org.id,
-            SessionCookie.domain == domain,
-            SessionCookie.name == name,
-            SessionCookie.path == path,
-        ).first()
-        if existing:
-            existing.value = value
-            existing.http_only = bool(raw.get("httpOnly", False))
-            existing.secure = bool(raw.get("secure", False))
-            existing.same_site = same_site
-            existing.expiration_date = exp
-            existing.account_label = label
-        else:
-            db.add(SessionCookie(
-                org_id=org.id,
-                name=name,
-                domain=domain,
-                path=path,
-                value=value,
-                http_only=bool(raw.get("httpOnly", False)),
-                secure=bool(raw.get("secure", False)),
-                same_site=same_site,
-                expiration_date=exp,
-                account_label=label,
-            ))
-        saved += 1
-
-    db.commit()
+    saved = upsert_session_cookies(org.id, req.cookies, label, db=db)
     return {"status": "imported", "count": saved, "account_label": label}
 
 
@@ -986,7 +944,7 @@ async def server_browser_start(req: ServerBrowserStartRequest, org: Organization
     if not label:
         raise HTTPException(status_code=400, detail="account_label is required")
     server_browser.cleanup_old_sessions()
-    sess = server_browser.create_session(site_url, label)
+    sess = server_browser.create_session(site_url, label, org_id=org.id)
     lv = sess.live_view() if hasattr(sess, "live_view") else {}
     return {
         "session_id": sess.id,
@@ -1043,47 +1001,7 @@ async def server_browser_finish(req: ServerBrowserFinishRequest, org: Organizati
     if not label:
         raise HTTPException(status_code=400, detail="account_label is required")
     cookies = sess.get_cookies() or []
-    saved = 0
-    for raw in cookies:
-        if not isinstance(raw, dict):
-            continue
-        name = str(raw.get("name") or "").strip()
-        domain = str(raw.get("domain") or "").strip()
-        if not name or not domain:
-            continue
-        path = str(raw.get("path") or "/").strip() or "/"
-        value = raw.get("value")
-        value = "" if value is None else str(value)
-        same_site = raw.get("sameSite")
-        exp = _parse_cookie_expiry(raw.get("expirationDate"))
-        existing = db.query(SessionCookie).filter(
-            SessionCookie.org_id == org.id,
-            SessionCookie.domain == domain,
-            SessionCookie.name == name,
-            SessionCookie.path == path,
-        ).first()
-        if existing:
-            existing.value = value
-            existing.http_only = bool(raw.get("httpOnly", False))
-            existing.secure = bool(raw.get("secure", False))
-            existing.same_site = same_site
-            existing.expiration_date = exp
-            existing.account_label = label
-        else:
-            db.add(SessionCookie(
-                org_id=org.id,
-                name=name,
-                domain=domain,
-                path=path,
-                value=value,
-                http_only=bool(raw.get("httpOnly", False)),
-                secure=bool(raw.get("secure", False)),
-                same_site=same_site,
-                expiration_date=exp,
-                account_label=label,
-            ))
-        saved += 1
-    db.commit()
+    saved = upsert_session_cookies(org.id, cookies, label, db=db)
     server_browser.close_session(req.session_id)
     return {"status": "captured", "count": saved, "account_label": label}
 

@@ -201,10 +201,11 @@ class SteelCDP:
 
 
 class BrowserSession:
-    def __init__(self, session_id, site_url, account_label):
+    def __init__(self, session_id, site_url, account_label, org_id=None):
         self.id = session_id
         self.site_url = site_url
         self.account_label = account_label
+        self.org_id = org_id
         self.created_at = time.time()
         self.status = "starting"
         self.error = None
@@ -368,30 +369,22 @@ class BrowserSession:
         return []
 
     def persist_cookies(self):
-        """Persist current browser cookies into the SQLite store."""
+        """Upsert current browser cookies into the org's SessionCookie store.
+
+        Uses the same shared helper as POST /api/v1/dashboard/browser/finish
+        (app.services.cookie_store.upsert_session_cookies) so the dashboard,
+        browser_diagnostics and the explicit Finish path all read/write the
+        same session_cookies table (org_id/domain/name/path).
+        """
         cookies = self.get_cookies()
+        if not self.org_id:
+            logger.warning("persist_cookies skipped: session %s has no org_id", self.id)
+            return cookies
         try:
-            conn = _db_conn()
-            with conn:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS session_cookies ("
-                    "session_id TEXT, name TEXT, value TEXT, domain TEXT, path TEXT, "
-                    "httpOnly INTEGER, secure INTEGER, sameSite TEXT, expirationDate REAL, "
-                    "PRIMARY KEY(session_id, name, domain, path))"
-                )
-                for c in cookies:
-                    conn.execute(
-                        "INSERT INTO session_cookies (session_id, name, value, domain, path, httpOnly, secure, sameSite, expirationDate) "
-                        "VALUES (?,?,?,?,?,?,?,?,?) "
-                        "ON CONFLICT(session_id, name, domain, path) DO UPDATE SET value=excluded.value, "
-                        "httpOnly=excluded.httpOnly, secure=excluded.secure, sameSite=excluded.sameSite, expirationDate=excluded.expirationDate",
-                        (self.id, c.get("name"), c.get("value"), c.get("domain"), c.get("path"),
-                         int(c.get("httpOnly", False)), int(c.get("secure", False)),
-                         c.get("sameSite"), c.get("expirationDate")),
-                    )
-            conn.close()
+            from app.services.cookie_store import upsert_session_cookies
+            upsert_session_cookies(self.org_id, cookies, self.account_label)
         except Exception:
-            pass
+            logger.exception("persist_cookies failed for session %s", self.id)
         return cookies
 
     # ------------------------------------------------------------------
@@ -642,9 +635,9 @@ def cleanup_old_sessions(max_age=1800):
         pass
 
 
-def create_session(site_url, account_label):
+def create_session(site_url, account_label, org_id=None):
     sid = uuid.uuid4().hex[:12]
-    sess = BrowserSession(sid, site_url, account_label)
+    sess = BrowserSession(sid, site_url, account_label, org_id=org_id)
     with _SESSIONS_LOCK:
         _SESSIONS[sid] = sess
     threading.Thread(target=sess.start, daemon=True).start()
