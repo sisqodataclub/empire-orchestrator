@@ -1094,6 +1094,30 @@ async def server_browser_close(session_id: str, org: Organization = Depends(get_
     return {"status": "closed" if ok else "not_found"}
 
 
+# -------- Steel live-view proxy (rewrites hardcoded ws://localhost:3000) --------
+@router.get("/dashboard/browser/viewer")
+async def server_browser_viewer_proxy():
+    """Fetch Steel's debug viewer HTML and rewrite the hardcoded cast websocket URL
+    to the browser-reachable public Steel host."""
+    import urllib.request as _urlreq
+    base = (server_browser.STEEL_BASE_URL or "").rstrip("/")
+    if not base:
+        raise HTTPException(status_code=503, detail="Steel not configured")
+    try:
+        with _urlreq.urlopen(base + "/v1/sessions/debug", timeout=30) as resp:
+            html = resp.read().decode("utf-8", "replace")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Steel debug page fetch failed: {exc}")
+    from urllib.parse import urlparse
+    pub = urlparse(server_browser.STEEL_PUBLIC_URL)
+    host = pub.hostname or "153.92.208.112"
+    port = pub.port or 3000
+    ws_host = f"ws://{host}:{port}"
+    html = html.replace("ws://localhost:3000", ws_host)
+    html = html.replace("ws://127.0.0.1:3000", ws_host)
+    return HTMLResponse(content=html)
+
+
 # -------- Load HTML template from file --------
 TEMPLATE_PATH = Path(__file__).parent.parent / "templates" / "dashboard.html"
 if TEMPLATE_PATH.exists():

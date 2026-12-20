@@ -236,10 +236,11 @@ class BrowserSession:
         sid = body.get("id") or body.get("sessionId") or body.get("session_id")
         if not sid:
             return False, "Steel did not return a session id"
-        # Live interactive viewer URLs returned by Steel (debugUrl / sessionViewerUrl).
-        # These are what the dashboard embeds in an <iframe> for real clicks + typing.
-        self.debug_url = self._rewrite_viewer_url(body.get("debugUrl") or body.get("sessionViewerUrl") or body.get("viewerUrl"))
-        self.session_viewer_url = self._rewrite_viewer_url(body.get("sessionViewerUrl") or self.debug_url)
+        # Live interactive viewer URLs: point the iframe at the API proxy route
+        # (/api/v1/dashboard/browser/viewer), which fetches Steel's debug page and
+        # rewrites its hardcoded ws://localhost:3000 cast URL to the public Steel host.
+        self.debug_url = self._public_viewer_url()
+        self.session_viewer_url = self.debug_url
         ws_url = body.get("websocketUrl") or body.get("wsUrl")
         if not ws_url:
             return False, "Steel did not return a websocketUrl"
@@ -256,6 +257,16 @@ class BrowserSession:
             return False, str(exc)
         self.backend = "steel"
         return True, None
+
+    def _public_viewer_url(self):
+        """API proxy route that serves Steel's debug viewer HTML with the cast WS rewritten."""
+        try:
+            from urllib.parse import urlparse
+            public = urlparse(STEEL_PUBLIC_URL)
+            host = public.hostname or "153.92.208.112"
+            return f"http://{host}:8001/api/v1/dashboard/browser/viewer"
+        except Exception:
+            return "http://153.92.208.112:8001/api/v1/dashboard/browser/viewer"
 
     def _rewrite_ws_url(self, ws_url):
         """Point an advertised localhost websocket URL at the real Steel host."""

@@ -15,6 +15,7 @@ services:
       - WORKSPACE_ROOT=/app/data/workspaces
       - TELEGRAM_DB_PATH=/app/data/workspaces/telegram_bots.db
       - STEEL_BASE_URL=http://steel-browser:3000
+      - STEEL_PUBLIC_URL=http://153.92.208.112:3000
     ports:
       - "8001:8001"
     volumes:
