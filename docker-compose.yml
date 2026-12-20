@@ -40,6 +40,7 @@ services:
       - DATABASE_URL=sqlite:////app/data/workspaces/tenants.db
       - WORKSPACE_ROOT=/app/data/workspaces
       - TELEGRAM_DB_PATH=/app/data/workspaces/telegram_bots.db
+      - STEEL_BASE_URL=http://steel-browser:3000
     ports:
       - "8001:8001"
     volumes:
