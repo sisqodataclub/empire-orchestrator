@@ -693,23 +693,14 @@
                 </div>
                 <div id="sbStatus" style="margin-top:8px; color:#8b949e; font-size:0.85rem;"></div>
                 <div id="sbViewer" style="display:none; margin-top:10px;">
-                    <div style="background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:6px; overflow:auto; max-height:520px;">
-                        <img id="sbScreenshot" style="max-width:100%; display:block; cursor:crosshair;" alt="Browser view" />
+                    <div style="background:#0d1117; border:1px solid #30363d; border-radius:6px; padding:6px;">
+                        <iframe id="sbLiveFrame" title="Live browser view" style="width:100%; height:640px; min-height:600px; border:0; display:block; background:#fff;" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
                     </div>
                     <div class="inline-flex" style="margin-top:8px; flex-wrap:wrap;">
-                        <input type="text" id="sbUrlInput" placeholder="Go to URL..." style="min-width:260px;" />
-                        <button class="btn btn-secondary btn-sm" id="sbGoBtn">Go</button>
-                        <button class="btn btn-secondary btn-sm" id="sbBackBtn">Back</button>
-                        <button class="btn btn-secondary btn-sm" id="sbRefreshBtn">Refresh</button>
                         <button class="btn btn-primary btn-sm" id="sbFinishBtn">✅ I'm logged in — Save Cookies</button>
                         <button class="btn btn-secondary btn-sm" id="sbCloseBtn">Close Browser</button>
                     </div>
-                    <div class="inline-flex" style="margin-top:8px; flex-wrap:wrap;">
-                        <input type="text" id="sbTypeInput" placeholder="Type text into the focused field..." style="min-width:260px;" />
-                        <button class="btn btn-primary btn-sm" id="sbTypeBtn">Type</button>
-                        <button class="btn btn-secondary btn-sm" id="sbEnterBtn">Enter</button>
-                    </div>
-                    <div style="margin-top:8px; color:#8b949e; font-size:0.8rem;">Click on the screenshot to click in the page. Use Go to navigate (e.g. to the login page).</div>
+                    <div style="margin-top:8px; color:#8b949e; font-size:0.8rem;">Live interactive view — hover, click and type directly in the browser above. When you're done, click Save Cookies.</div>
                 </div>
                 <div id="sbSuccess" style="display:none; margin-top:8px; color:#2ea043; font-size:0.85rem;"></div>
             </div>
@@ -1597,23 +1588,39 @@
         }
 
         let sbSessionId = null;
-        let sbPollTimer = null;
+        let sbLiveUrl = null;
 
         function sbSetStatus(t) { const el=document.getElementById('sbStatus'); if(el) el.textContent=t; }
+
+        function sbLiveViewSrc(url) {
+            if (!url) return '';
+            let u = String(url);
+            // Append hideInteractionDialog=true so clicks and typing work immediately
+            // without Steel's extra "Click to interact" prompt.
+            if (u.indexOf('hideInteractionDialog=') === -1) {
+                u += (u.indexOf('?') === -1 ? '?' : '&') + 'hideInteractionDialog=true';
+            }
+            return u;
+        }
+
+        function sbMountLiveView(url) {
+            const frame = document.getElementById('sbLiveFrame');
+            if (!frame || !url) return;
+            const src = sbLiveViewSrc(url);
+            if (frame.getAttribute('src') !== src) frame.setAttribute('src', src);
+            const v = document.getElementById('sbViewer');
+            if (v) v.style.display = '';
+            sbLiveUrl = url;
+        }
 
         function sbRender(data) {
             if (!data) return;
             if (data.status) sbSetStatus('Status: ' + data.status + (data.url ? ' — ' + data.url : '') + (data.error ? ' — ' + data.error : ''));
-            if (data.screenshot) {
-                const img=document.getElementById('sbScreenshot');
-                if (img) img.src = String(data.screenshot).startsWith('data:image') ? data.screenshot : 'data:image/png;base64,' + data.screenshot;
-                const v=document.getElementById('sbViewer'); if(v) v.style.display='';
-            }
-            const ui=document.getElementById('sbUrlInput');
-            if (ui && data.url && document.activeElement !== ui) ui.value=data.url;
+            const live = data.debug_url || data.session_viewer_url || data.debugUrl || data.sessionViewerUrl;
+            if (live && !sbLiveUrl) sbMountLiveView(live);
         }
 
-        async function sbPoll() {
+        async function sbFetchState() {
             if (!sbSessionId) return;
             try {
                 const r=await fetch('/api/v1/dashboard/browser/' + sbSessionId + '/state');
@@ -1626,22 +1633,29 @@
             const label=(document.getElementById('sbAccountLabel').value||'').trim();
             if (!site || !label) { sbSetStatus('Site URL and account label are required'); return; }
             sbSetStatus('Starting browser…');
+            sbLiveUrl = null;
+            const frame = document.getElementById('sbLiveFrame');
+            if (frame) frame.setAttribute('src', 'about:blank');
             const r=await fetch('/api/v1/dashboard/browser/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({site_url:site,account_label:label})});
             if (!r.ok) { sbSetStatus('Start failed (' + r.status + ')'); return; }
             const d=await r.json();
             sbSessionId=d.session_id;
             document.getElementById('sbViewer').style.display='';
             document.getElementById('sbSuccess').style.display='none';
-            if (sbPollTimer) clearInterval(sbPollTimer);
-            sbPollTimer=setInterval(sbPoll, 1200);
-            sbPoll();
-        }
-
-        async function sbAction(action, extra) {
-            if (!sbSessionId) return;
-            const body=Object.assign({action:action}, extra||{});
-            const r=await fetch('/api/v1/dashboard/browser/' + sbSessionId + '/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-            if (r.ok) sbRender(await r.json());
+            const live = d.debug_url || d.session_viewer_url || d.debugUrl || d.sessionViewerUrl;
+            if (live) {
+                sbMountLiveView(live);
+                sbSetStatus('Live browser ready — interact directly in the panel below.');
+            } else {
+                sbSetStatus('Waiting for live view URL…');
+                // Poll a few times until the Steel session exposes its debugUrl.
+                let tries = 0;
+                const t = setInterval(async function(){
+                    tries += 1;
+                    await sbFetchState();
+                    if (sbLiveUrl || tries >= 15) clearInterval(t);
+                }, 1000);
+            }
         }
 
         async function sbFinish() {
@@ -1654,6 +1668,10 @@
             const s=document.getElementById('sbSuccess');
             s.style.display=''; s.textContent='✅ Saved ' + (d.count != null ? d.count : 0) + ' cookie(s) for account "' + (d.account_label||label) + '".';
             sbSetStatus('');
+            sbSessionId=null;
+            sbLiveUrl=null;
+            const frame=document.getElementById('sbLiveFrame'); if(frame) frame.setAttribute('src','about:blank');
+            const v=document.getElementById('sbViewer'); if(v) v.style.display='none';
             loadCookies();
         }
 
@@ -1662,7 +1680,8 @@
                 try { await fetch('/api/v1/dashboard/browser/' + sbSessionId + '/close',{method:'POST'}); } catch(e) {}
             }
             sbSessionId=null;
-            if (sbPollTimer) { clearInterval(sbPollTimer); sbPollTimer=null; }
+            sbLiveUrl=null;
+            const frame=document.getElementById('sbLiveFrame'); if(frame) frame.setAttribute('src','about:blank');
             const v=document.getElementById('sbViewer'); if(v) v.style.display='none';
             sbSetStatus('Browser closed.');
         }
@@ -1670,37 +1689,10 @@
         function initServerBrowser() {
             const st=document.getElementById('sbStartBtn');
             if (st) st.addEventListener('click', sbStart);
-            const go=document.getElementById('sbGoBtn');
-            if (go) go.addEventListener('click', function(){ const u=(document.getElementById('sbUrlInput').value||'').trim(); if(u) sbAction('goto',{url:u}); });
-            const bk=document.getElementById('sbBackBtn');
-            if (bk) bk.addEventListener('click', function(){ sbAction('back'); });
-            const rf=document.getElementById('sbRefreshBtn');
-            if (rf) rf.addEventListener('click', function(){ sbPoll(); });
             const fn=document.getElementById('sbFinishBtn');
             if (fn) fn.addEventListener('click', sbFinish);
             const cl=document.getElementById('sbCloseBtn');
             if (cl) cl.addEventListener('click', sbClose);
-            const img=document.getElementById('sbScreenshot');
-            if (img) img.addEventListener('click', function(ev){
-                if (!sbSessionId) return;
-                const rect=img.getBoundingClientRect();
-                const x=Math.round((ev.clientX-rect.left)*(1280/rect.width));
-                const y=Math.round((ev.clientY-rect.top)*(900/rect.height));
-                sbAction('click_xy',{x:x,y:y});
-            });
-            const tb=document.getElementById('sbTypeBtn');
-            if (tb) tb.addEventListener('click', function(){
-                const ti=document.getElementById('sbTypeInput');
-                const t=(ti&&ti.value)||'';
-                if (t) sbAction('type_text',{text:t});
-                if (ti) ti.value='';
-            });
-            const eb=document.getElementById('sbEnterBtn');
-            if (eb) eb.addEventListener('click', function(){ sbAction('key',{text:'Enter'}); });
-            const ti=document.getElementById('sbTypeInput');
-            if (ti) ti.addEventListener('keydown', function(ev){
-                if (ev.key==='Enter') { ev.preventDefault(); sbAction('type_text',{text:ti.value||''}); ti.value=''; }
-            });
         }
 
         function initCookieCapture() {
