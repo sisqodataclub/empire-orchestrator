@@ -1601,7 +1601,7 @@
             if (data.status) sbSetStatus('Status: ' + data.status + (data.url ? ' — ' + data.url : '') + (data.error ? ' — ' + data.error : ''));
             if (data.screenshot) {
                 const img=document.getElementById('sbScreenshot');
-                if (img) img.src='data:image/png;base64,' + data.screenshot;
+                if (img) img.src = String(data.screenshot).startsWith('data:image') ? data.screenshot : 'data:image/png;base64,' + data.screenshot;
                 const v=document.getElementById('sbViewer'); if(v) v.style.display='';
             }
             const ui=document.getElementById('sbUrlInput');
