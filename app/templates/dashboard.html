@@ -704,6 +704,11 @@
                         <button class="btn btn-primary btn-sm" id="sbFinishBtn">✅ I'm logged in — Save Cookies</button>
                         <button class="btn btn-secondary btn-sm" id="sbCloseBtn">Close Browser</button>
                     </div>
+                    <div class="inline-flex" style="margin-top:8px; flex-wrap:wrap;">
+                        <input type="text" id="sbTypeInput" placeholder="Type text into the focused field..." style="min-width:260px;" />
+                        <button class="btn btn-primary btn-sm" id="sbTypeBtn">Type</button>
+                        <button class="btn btn-secondary btn-sm" id="sbEnterBtn">Enter</button>
+                    </div>
                     <div style="margin-top:8px; color:#8b949e; font-size:0.8rem;">Click on the screenshot to click in the page. Use Go to navigate (e.g. to the login page).</div>
                 </div>
                 <div id="sbSuccess" style="display:none; margin-top:8px; color:#2ea043; font-size:0.85rem;"></div>
@@ -1682,6 +1687,19 @@
                 const x=Math.round((ev.clientX-rect.left)*(1280/rect.width));
                 const y=Math.round((ev.clientY-rect.top)*(900/rect.height));
                 sbAction('click_xy',{x:x,y:y});
+            });
+            const tb=document.getElementById('sbTypeBtn');
+            if (tb) tb.addEventListener('click', function(){
+                const ti=document.getElementById('sbTypeInput');
+                const t=(ti&&ti.value)||'';
+                if (t) sbAction('type_text',{text:t});
+                if (ti) ti.value='';
+            });
+            const eb=document.getElementById('sbEnterBtn');
+            if (eb) eb.addEventListener('click', function(){ sbAction('key',{text:'Enter'}); });
+            const ti=document.getElementById('sbTypeInput');
+            if (ti) ti.addEventListener('keydown', function(ev){
+                if (ev.key==='Enter') { ev.preventDefault(); sbAction('type_text',{text:ti.value||''}); ti.value=''; }
             });
         }
 

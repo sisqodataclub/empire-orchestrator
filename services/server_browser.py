@@ -354,6 +354,39 @@ class BrowserSession:
         )
         return self.cdp.evaluate(js)
 
+    def _steel_focus(self, selector):
+        js = (
+            "(function(){var el=document.querySelector(%s);"
+            "if(!el){return 'missing';}"
+            "el.focus();"
+            "try{el.select&&el.select();}catch(e){}"
+            "return 'ok';})()" % json.dumps(selector)
+        )
+        return self.cdp.evaluate(js)
+
+    def _steel_insert_text(self, text):
+        """Insert text into the currently focused element via real CDP input."""
+        self.cdp._send("Input.insertText", {"text": text or ""})
+        return "ok"
+
+    def _steel_dispatch_key(self, key, code=None, key_code=None):
+        """Send a real key press (keydown+keyup) through CDP Input."""
+        code = code or key
+        kc = key_code if key_code is not None else (13 if key == "Enter" else 0)
+        params = {"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": kc, "nativeVirtualKeyCode": kc}
+        self.cdp._send("Input.dispatchKeyEvent", params)
+        params2 = dict(params); params2["type"] = "keyUp"
+        self.cdp._send("Input.dispatchKeyEvent", params2)
+        return "ok"
+
+    def _steel_click_xy(self, x, y):
+        """Real mouse click at viewport coordinates so the element receives focus."""
+        x = float(x); y = float(y)
+        self.cdp._send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+        self.cdp._send("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
+        self.cdp._send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+        return "ok"
+
     def _steel_click(self, selector):
         js = (
             "(function(){var el=document.querySelector(%s);"
@@ -457,18 +490,18 @@ class BrowserSession:
                         res = self._steel_fill(selector, text or "")
                         if res == "missing":
                             return {"ok": False, "error": f"Selector not found: {selector}"}
+                    elif action == "type_text":
+                        # Type into whatever element currently has focus (after click_xy).
+                        self._steel_insert_text(text or "")
+                    elif action == "key":
+                        self._steel_dispatch_key(text or "Enter")
                     elif action == "press" and selector is not None:
                         if (text or "Enter") == "Enter":
                             self._steel_press_enter(selector)
                         else:
                             self._steel_fill(selector, text)
                     elif action == "click_xy" and x is not None and y is not None:
-                        js = (
-                            "(function(){var el=document.elementFromPoint(%s,%s);"
-                            "if(el){el.click();return 'ok';}return 'missing';})()"
-                            % (float(x), float(y))
-                        )
-                        self.cdp.evaluate(js)
+                        self._steel_click_xy(x, y)
                     elif action == "wait":
                         time.sleep(int(text or 1000) / 1000.0)
                     elif action == "back":
