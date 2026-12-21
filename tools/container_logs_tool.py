@@ -79,13 +79,28 @@ def _container_map() -> dict[str, Path]:
 def _iter_log_entries(path: Path, max_lines: int | None = None):
     """Yield (timestamp, stream, message) from a Docker json-file log."""
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
+        with open(path, "rb") as f:
+            if not max_lines:
+                raw_lines = f.readlines()
+            else:
+                # Seek from EOF in chunks until we have max_lines + 1 newlines
+                f.seek(0, 2)
+                file_size = f.tell()
+                block_size = 65536
+                blocks = []
+                bytes_read = 0
+                newline_count = 0
+                while bytes_read < file_size and newline_count <= max_lines:
+                    read_size = min(block_size, file_size - bytes_read)
+                    bytes_read += read_size
+                    f.seek(file_size - bytes_read)
+                    chunk = f.read(read_size)
+                    newline_count += chunk.count(b"\n")
+                    blocks.append(chunk)
+                raw_lines = b"".join(reversed(blocks)).splitlines(keepends=True)[-max_lines:]
+        lines = [ln.decode("utf-8", errors="replace") for ln in raw_lines]
     except Exception:
         return
-
-    if max_lines:
-        lines = lines[-max_lines:]
 
     for line in lines:
         line = line.strip()
