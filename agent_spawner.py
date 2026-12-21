@@ -38,7 +38,7 @@ class AgentSpawner:
     def _generate_persona(self, role: str) -> Dict[str, Any]:
         prompt = f"""
 Create a JSON persona for a {role}.
-Available tools: ["system_terminal", "file_manager", "ast_inspector", "web_search", "web_fetch"]
+Available tools: ["system_terminal", "file_manager", "ast_inspector", "internet_search", "web_fetch"]
 
 Format: {{ "goal": "...", "backstory": "...", "tools": ["tool_1", "tool_2"] }}
 Make the goal specific and actionable.
@@ -55,7 +55,7 @@ Return ONLY valid JSON.
                 return {
                     "goal": data.get("goal", ""),
                     "backstory": data.get("backstory", ""),
-                    "tools": data.get("tools", ["web_search", "web_fetch"])
+                    "tools": data.get("tools", ["internet_search", "web_fetch"])
                 }
         except Exception:
             pass
@@ -109,7 +109,7 @@ Return ONLY valid JSON.
             generated = self._generate_persona(role)
             goal = goal or generated.get("goal", f"Execute high-quality work as a {role}.")
             backstory = backstory or generated.get("backstory", f"You are an expert {role} with deep domain knowledge.")
-            tool_names = tool_names or generated.get("tools", ["web_search"])
+            tool_names = tool_names or generated.get("tools", ["internet_search"])
 
         self._save_agent_dna(role, goal, backstory, tool_names)
         return NativeAgent(
@@ -123,7 +123,7 @@ Return ONLY valid JSON.
         role_lower = role.lower()
         if role_lower in self.pool:
             data = self.pool[role_lower]
-            tool_names = data.get("authorized_tools", data.get("tools", ["web_search", "web_fetch"]))
+            tool_names = data.get("authorized_tools", data.get("tools", ["internet_search", "web_fetch"]))
             return NativeAgent(
                 role=data["role"],
                 goal=data.get("goal", f"Complete tasks as {data['role']}"),

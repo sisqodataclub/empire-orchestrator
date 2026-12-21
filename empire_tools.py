@@ -1341,6 +1341,8 @@ EmpireTools.unread_count         = staticmethod(unread_count)
 from tools.internet_search_tool import internet_search
 
 EmpireTools.internet_search = staticmethod(internet_search)
+from tools.web_tools import web_fetch
+EmpireTools.web_fetch = staticmethod(web_fetch)
 
 
 # ==============================================================================
