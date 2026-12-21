@@ -472,6 +472,56 @@
             cursor: pointer;
         }
         .file-name-dir:hover { text-decoration: underline; }
+    
+        /* Collapsible sections */
+        .section-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            cursor: pointer;
+            user-select: none;
+            padding: 4px 0;
+            border-bottom: 1px solid #30363d;
+            margin-bottom: 15px;
+        }
+        .section-header h2 {
+            margin: 0;
+            border-bottom: none;
+            padding-bottom: 0;
+            flex: 1;
+            font-size: 1.2rem;
+            font-weight: 400;
+            color: #f0f6fc;
+        }
+        @media (min-width: 768px) { .section-header h2 { font-size: 1.3rem; } }
+        .section-header .chev {
+            font-size: 0.9rem;
+            color: #8b949e;
+            transition: transform 0.15s ease;
+            flex-shrink: 0;
+        }
+        .section.collapsed .section-header .chev { transform: rotate(-90deg); }
+        .section-body { }
+        .section.collapsed .section-body { display: none; }
+        .section.collapsed { padding-bottom: 12px; }
+
+        /* Extra mobile responsiveness */
+        @media (max-width: 600px) {
+            header h1 { font-size: 1.4rem; }
+            .section { padding: 12px; margin-bottom: 14px; }
+            .section-header h2 { font-size: 1.05rem; }
+            .file-toolbar { flex-direction: column; align-items: stretch; gap: 8px; }
+            .file-actions { flex-wrap: wrap; }
+            .inline-flex { flex-wrap: wrap; }
+            .inline-flex input, .inline-flex label { min-width: 0; }
+            table { font-size: 0.8rem; }
+            .chat-input-row { flex-direction: column; }
+            .chat-input-row textarea { width: 100%; }
+            .chat-input-row button { width: 100%; }
+            .stats-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+        }
+
     </style>
 </head>
 <body>
@@ -521,8 +571,9 @@
         </div>
 
         <!-- Workspace File Browser -->
-        <div class="section">
-            <h2>📁 Workspace Files</h2>
+        <div class="section collapsed">
+            <div class="section-header" onclick="toggleSection(this)"><h2>📁 Workspace Files</h2><span class="chev">▼</span></div>
+            <div class="section-body">
             <div class="file-toolbar">
                 <div class="file-breadcrumb" id="fileBreadcrumb"></div>
                 <div class="file-actions">
@@ -548,10 +599,12 @@
                 </table>
             </div>
         </div>
+        </div>
 
         <!-- Start New Mission (debug terminal — boots a SEPARATE engine) -->
-        <div class="section">
-            <h2>🧪 Debug Terminal <span style="font-size:0.75rem; color:#8b949e; font-weight:400;">(starts its own engine — not required for chat)</span></h2>
+        <div class="section collapsed">
+            <div class="section-header" onclick="toggleSection(this)"><h2>🧪 Debug Terminal <span style="font-size:0.75rem; color:#8b949e; font-weight:400;">(starts its own engine — not required for chat)</span></h2><span class="chev">▼</span></div>
+            <div class="section-body">
             <div class="form-group">
                 <label for="missionPrompt">Prompt for the debug engine</label>
                 <textarea id="missionPrompt" placeholder="e.g., list the current workspace tree"></textarea>
@@ -569,10 +622,12 @@
                 <div id="terminal-container"></div>
             </div>
         </div>
+        </div>
 
         <!-- Telegram Integration -->
-        <div class="section">
-            <h2>📱 Telegram Integration</h2>
+        <div class="section collapsed">
+            <div class="section-header" onclick="toggleSection(this)"><h2>📱 Telegram Integration</h2><span class="chev">▼</span></div>
+            <div class="section-body">
             <div class="form-group">
                 <label for="tgBotToken">Bot Token (from @BotFather)</label>
                 <input type="text" id="tgBotToken" placeholder="123456:ABC-DEF...">
@@ -586,10 +641,12 @@
                 <span id="telegramSaveStatus" style="color:#8b949e; font-size:0.9rem;"></span>
             </div>
         </div>
+        </div>
 
         <!-- Manifest Editor -->
-        <div class="section">
-            <h2>📄 Domain Manifest</h2>
+        <div class="section collapsed">
+            <div class="section-header" onclick="toggleSection(this)"><h2>📄 Domain Manifest</h2><span class="chev">▼</span></div>
+            <div class="section-body">
             <div class="form-group">
                 <label for="manifestEditor">Edit your organisation's manifest</label>
                 <textarea id="manifestEditor">$manifest_content</textarea>
@@ -599,10 +656,12 @@
                 <span id="manifestSaveStatus" style="color:#8b949e; font-size:0.9rem;"></span>
             </div>
         </div>
+        </div>
 
         <!-- Agent Roster -->
-        <div class="section">
-            <h2>👥 Agent Roster</h2>
+        <div class="section collapsed">
+            <div class="section-header" onclick="toggleSection(this)"><h2>👥 Agent Roster</h2><span class="chev">▼</span></div>
+            <div class="section-body">
             <div class="table-responsive">
                 <table>
                     <thead><tr><th>Role</th><th>Goal</th><th>Backstory</th><th>Tools</th></tr></thead>
@@ -610,10 +669,12 @@
                 </table>
             </div>
         </div>
+        </div>
 
         <!-- Recent Missions -->
-        <div class="section">
-            <h2>📋 Recent Missions</h2>
+        <div class="section collapsed">
+            <div class="section-header" onclick="toggleSection(this)"><h2>📋 Recent Missions</h2><span class="chev">▼</span></div>
+            <div class="section-body">
             <div class="table-responsive">
                 <table>
                     <thead><tr><th>ID</th><th>Mission</th><th>Status</th><th>Timestamp</th><th>Actions</th></tr></thead>
@@ -621,10 +682,12 @@
                 </table>
             </div>
         </div>
+        </div>
 
         <!-- Memory Stats -->
-        <div class="section">
-            <h2>🧠 Knowledge Store</h2>
+        <div class="section collapsed">
+            <div class="section-header" onclick="toggleSection(this)"><h2>🧠 Knowledge Store</h2><span class="chev">▼</span></div>
+            <div class="section-body">
             <div class="memory-stats" id="memoryStats">
                 <div class="memory-item"><div class="key">📚 Lessons</div><div class="value" id="memLessons">$lessons</div></div>
                 <div class="memory-item"><div class="key">📖 Docs</div><div class="value" id="memDocs">$docs</div></div>
@@ -632,9 +695,11 @@
                 <div class="memory-item"><div class="key">📁 ChromaDB collections</div><div class="value" id="memChroma">$collections</div></div>
             </div>
         </div>
+        </div>
         <!-- Session Cookies -->
-        <div class="section">
-            <h2>🍪 Session Cookies</h2>
+        <div class="section collapsed">
+            <div class="section-header" onclick="toggleSection(this)"><h2>🍪 Session Cookies</h2><span class="chev">▼</span></div>
+            <div class="section-body">
             <p style="color:#8b949e; font-size:0.85rem; margin:0 0 8px;">Cookies are grouped by website (domain). Click a website to view its cookies.</p>
             <div class="table-responsive">
                 <table>
@@ -731,6 +796,7 @@
                 </div>
                 <div id="captureSuccess" style="display:none; margin-top:8px; color:#2ea043; font-size:0.85rem;"></div>
             </div>
+        </div>
         </div>
 
     </div>
@@ -1735,6 +1801,17 @@
                 fitAddon.fit();
             }
         });
+    
+        function toggleSection(headerEl) {
+            var sec = headerEl.closest('.section');
+            if (!sec) return;
+            sec.classList.toggle('collapsed');
+        }
+
+        window.addEventListener('load', function() {
+            document.querySelectorAll('.section.collapsed').forEach(function(s){ s.classList.add('collapsed'); });
+        });
+
     </script>
 </body>
 </html>
