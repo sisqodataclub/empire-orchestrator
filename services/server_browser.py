@@ -18,12 +18,14 @@ import base64
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import urlparse, urlunparse
 
 
 logger = logging.getLogger(__name__)
@@ -31,6 +33,10 @@ STEEL_BASE_URL = os.environ.get("STEEL_BASE_URL", "").rstrip("/")
 STEEL_PUBLIC_URL = os.environ.get("STEEL_PUBLIC_URL", "http://153.92.208.112:3000").rstrip("/")
 STEEL_TIMEOUT = float(os.environ.get("STEEL_TIMEOUT", "60"))
 STEEL_SESSION_TIMEOUT_MS = int(os.environ.get("STEEL_SESSION_TIMEOUT_MS", "900000"))
+STEEL_PROXY_URL = os.environ.get("STEEL_PROXY_URL", "").strip()
+ERROR_DUMP_DIR = os.environ.get(
+    "BROWSER_ERROR_DUMP_DIR", "/app/data/workspaces/browser_errors"
+)
 
 
 def _db_conn():
@@ -82,7 +88,6 @@ class SteelCDP:
         self.session_id = None
         self._next_id = 0
         self._lock = threading.Lock()
-        self._bad_responses = {}
 
     def connect(self):
         import websocket  # websocket-client
@@ -131,84 +136,12 @@ class SteelCDP:
                 except Exception:
                     continue
                 if msg.get("id") != msg_id:
-                    self._record_net_event(msg)
                     continue  # event or unrelated reply
                 if "error" in msg:
                     err = msg["error"]
                     raise _CDPError(err.get("message") if isinstance(err, dict) else str(err))
                 return msg.get("result", {})
             raise _CDPError(f"CDP command {method} timed out")
-
-    _SAFE_HDRS = ("server", "content-type", "cf-ray")
-    _SAFE_HDR_PREFIXES = ("x-akamai-", "x-edge-")
-    _LOG_CT = ("text/html", "application/json", "text/plain")
-
-    def _record_net_event(self, msg):
-        """Record requestId/status/content-type for 4xx/5xx document or XHR responses."""
-        try:
-            if msg.get("method") != "Network.responseReceived":
-                return
-            params = msg.get("params") or {}
-            resp = params.get("response") or {}
-            status = int(resp.get("status") or 0)
-            if status < 400:
-                return
-            rtype = params.get("type") or ""
-            if rtype not in ("Document", "XHR", "Fetch"):
-                return
-            rid = params.get("requestId")
-            if not rid:
-                return
-            headers = {k.lower(): v for k, v in (resp.get("headers") or {}).items()}
-            ct = (headers.get("content-type") or "").split(";")[0].strip().lower()
-            self._bad_responses[rid] = {
-                "status": status,
-                "ct": ct,
-                "url": resp.get("url") or "",
-                "headers": headers,
-            }
-        except Exception:
-            pass
-
-    def _log_bad_response(self, url_hint=None):
-        """Fetch + log body/headers for recorded 4xx/5xx responses. Safe, best-effort."""
-        for rid, info in list(self._bad_responses.items()):
-            try:
-                status = info.get("status")
-                ct = info.get("ct") or ""
-                headers = info.get("headers") or {}
-                safe = {}
-                for k, v in headers.items():
-                    if k in self._SAFE_HDRS or any(k.startswith(p) for p in self._SAFE_HDR_PREFIXES):
-                        safe[k] = v
-                body_txt = ""
-                if any(ct.startswith(p) for p in self._LOG_CT):
-                    try:
-                        res = self._send("Network.getResponseBody", {"requestId": rid}, timeout=10)
-                        body = res.get("body") or ""
-                        if res.get("base64Encoded"):
-                            try:
-                                import base64 as _b64
-                                body = _b64.b64decode(body).decode("utf-8", "replace")
-                            except Exception:
-                                body = "<binary>"
-                        body_txt = body[:800]
-                    except Exception as exc:
-                        body_txt = f"<body-unavailable: {exc}>"
-                host = ""
-                try:
-                    from urllib.parse import urlparse
-                    host = urlparse(info.get("url") or (url_hint or "")).hostname or ""
-                except Exception:
-                    pass
-                hdr_str = " ".join(f"{k}={v}" for k, v in safe.items())
-                logger.warning(
-                    "[%s %s] status=%s ct=%s %s body[:800]=%s",
-                    host or "unknown", status, status, ct, hdr_str, body_txt,
-                )
-            except Exception:
-                pass
-        self._bad_responses.clear()
 
     # -- high level helpers ------------------------------------------------
     def navigate(self, url, timeout=None):
@@ -217,7 +150,6 @@ class SteelCDP:
             raise _CDPError(f"Navigation to {url} failed: {res['errorText']}")
         # Best-effort wait for load event.
         self._wait_loaded(timeout or 30000)
-        self._log_bad_response(url_hint=url)
         return res
 
     def _wait_loaded(self, timeout_ms):
@@ -274,6 +206,183 @@ class SteelCDP:
         self.session_id = None
 
 
+class _NetworkErrorWatcher:
+    """Background CDP listener that saves full 4xx/5xx HTML/JSON/text bodies to disk.
+
+    Opens its own read-only websocket so it never contends with SteelCDP._lock
+    and continues capturing errors triggered by manual clicks in the live viewer.
+    """
+
+    _SAFE_HDRS = ("server", "content-type", "cf-ray")
+    _SAFE_HDR_PREFIXES = ("x-akamai-", "x-edge-")
+    _ALLOW_CT = ("text/html", "application/json", "text/plain")
+    _MAX_BYTES = 2 * 1024 * 1024  # 2 MB cap per saved file
+
+    def __init__(self, ws_url, session_label="session", dump_dir=ERROR_DUMP_DIR):
+        self.ws_url = ws_url
+        self.session_label = session_label
+        self.dump_dir = dump_dir
+        self._stop = threading.Event()
+        self._thread = None
+        self._ws = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        try:
+            if self._ws is not None:
+                self._ws.close()
+        except Exception:
+            pass
+
+    def _save_body(self, info, body):
+        os.makedirs(self.dump_dir, exist_ok=True)
+        host = (urlparse(info["url"]).hostname or "unknown").replace(":", "_")
+        safe_host = re.sub(r"[^a-zA-Z0-9.-]", "_", host)
+        ext = "html" if "html" in info["ct"] else ("json" if "json" in info["ct"] else "txt")
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        fname = f"{ts}_{info['status']}_{safe_host}_{self.session_label}.{ext}"
+        fpath = os.path.join(self.dump_dir, fname)
+
+        trimmed = body.encode("utf-8", "replace")[: self._MAX_BYTES].decode("utf-8", "replace")
+        hdr_lines = "\n".join(f"{k}: {v}" for k, v in info["safe_headers"].items())
+        content = (
+            f"<!-- URL: {info['url']} | STATUS: {info['status']} -->\n"
+            f"<!-- HEADERS:\n{hdr_lines}\n-->\n{trimmed}"
+            if ext == "html"
+            else f"URL: {info['url']}\nSTATUS: {info['status']}\n{hdr_lines}\n\n{trimmed}"
+        )
+        with open(fpath, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return fpath
+
+    def _run(self):
+        import websocket  # websocket-client
+
+        try:
+            ws = websocket.create_connection(self.ws_url, timeout=10)
+            ws.settimeout(1.0)
+            self._ws = ws
+        except Exception as exc:
+            logger.debug("NetworkErrorWatcher failed to connect: %s", exc)
+            return
+
+        msg_id = 0
+
+        def send(method, params=None, sid=None):
+            nonlocal msg_id
+            msg_id += 1
+            payload = {"id": msg_id, "method": method, "params": params or {}}
+            if sid:
+                payload["sessionId"] = sid
+            ws.send(json.dumps(payload))
+            return msg_id
+
+        try:
+            tid_req = send("Target.getTargets")
+            attach_req = None
+            sid = None
+            while sid is None and not self._stop.is_set():
+                try:
+                    msg = json.loads(ws.recv())
+                except websocket.WebSocketTimeoutException:
+                    continue
+                if msg.get("id") == tid_req:
+                    pages = [
+                        t for t in msg.get("result", {}).get("targetInfos", [])
+                        if t.get("type") == "page"
+                    ]
+                    if not pages:
+                        return
+                    attach_req = send(
+                        "Target.attachToTarget",
+                        {"targetId": pages[0]["targetId"], "flatten": True},
+                    )
+                elif attach_req and msg.get("id") == attach_req:
+                    sid = msg.get("result", {}).get("sessionId")
+
+            if not sid:
+                return
+            send("Network.enable", {}, sid=sid)
+
+            pending = {}
+            body_reqs = {}
+            while not self._stop.is_set():
+                try:
+                    raw = ws.recv()
+                except websocket.WebSocketTimeoutException:
+                    continue
+                if not raw:
+                    continue
+                msg = json.loads(raw)
+
+                if msg.get("id") in body_reqs:
+                    info = body_reqs.pop(msg["id"])
+                    try:
+                        res = msg.get("result") or {}
+                        body = res.get("body") or ""
+                        if res.get("base64Encoded"):
+                            body = base64.b64decode(body).decode("utf-8", "replace")
+                        fpath = self._save_body(info, body)
+                        hdrs = " ".join(f"{k}={v}" for k, v in info["safe_headers"].items())
+                        logger.warning(
+                            "[%s %s] saved=%s %s",
+                            info["url"], info["status"], fpath, hdrs,
+                        )
+                    except Exception as exc:
+                        logger.debug("NetworkErrorWatcher save failed: %s", exc)
+                    continue
+
+                if msg.get("sessionId") != sid:
+                    continue
+                method = msg.get("method")
+                params = msg.get("params") or {}
+
+                if method == "Network.responseReceived":
+                    resp = params.get("response") or {}
+                    status = int(resp.get("status") or 0)
+                    rtype = params.get("type") or ""
+                    if status >= 400 and rtype in ("Document", "XHR", "Fetch"):
+                        headers = {k.lower(): v for k, v in (resp.get("headers") or {}).items()}
+                        ct = (headers.get("content-type") or "").split(";")[0].strip().lower()
+                        safe = {
+                            k: v for k, v in headers.items()
+                            if k in self._SAFE_HDRS or any(k.startswith(p) for p in self._SAFE_HDR_PREFIXES)
+                        }
+                        if any(ct.startswith(p) for p in self._ALLOW_CT):
+                            pending[params["requestId"]] = {
+                                "status": status,
+                                "url": resp.get("url") or "",
+                                "ct": ct,
+                                "safe_headers": safe,
+                            }
+
+                elif method == "Network.loadingFinished" and params.get("requestId") in pending:
+                    info = pending.pop(params["requestId"])
+                    try:
+                        rid = send(
+                            "Network.getResponseBody",
+                            {"requestId": params["requestId"]},
+                            sid=sid,
+                        )
+                        body_reqs[rid] = info
+                    except Exception:
+                        pass
+        except Exception as exc:
+            if not self._stop.is_set():
+                logger.debug("NetworkErrorWatcher stopped: %s", exc)
+        finally:
+            try:
+                ws.close()
+            except Exception:
+                pass
+            self._ws = None
+
+
 class BrowserSession:
     def __init__(self, session_id, site_url, account_label, org_id=None):
         self.id = session_id
@@ -288,6 +397,7 @@ class BrowserSession:
         self.debug_url = None
         self.session_viewer_url = None
         self.cdp = None
+        self.error_watcher = None
         self.playwright = None
         self.browser = None
         self.context = None
@@ -300,12 +410,15 @@ class BrowserSession:
     # ------------------------------------------------------------------
     def _start_steel(self):
         """Create a Steel session, connect over CDP, and navigate."""
-        status, body = _steel_request("POST", "/v1/sessions", {
+        payload = {
             "dimensions": {"width": 1280, "height": 900},
             # interactive live view: never disable the interactive debug config
             "debugConfig": {"interactive": True},
             "timeout": STEEL_SESSION_TIMEOUT_MS,
-        })
+        }
+        if STEEL_PROXY_URL:
+            payload["proxyUrl"] = STEEL_PROXY_URL
+        status, body = _steel_request("POST", "/v1/sessions", payload)
         if status not in (200, 201) or not isinstance(body, dict):
             return False, body.get("error", f"Steel session create failed ({status})")
         sid = body.get("id") or body.get("sessionId") or body.get("session_id")
@@ -325,9 +438,13 @@ class BrowserSession:
         self.steel_session_id = sid
         try:
             self.cdp = SteelCDP(ws_url, timeout=STEEL_TIMEOUT).connect()
+            self.error_watcher = _NetworkErrorWatcher(ws_url, session_label=self.id).start()
             if self.site_url:
                 self.cdp.navigate(self.site_url)
         except Exception as exc:
+            if self.error_watcher:
+                self.error_watcher.stop()
+                self.error_watcher = None
             self.cdp = None
             return False, str(exc)
         self.backend = "steel"
@@ -336,7 +453,6 @@ class BrowserSession:
     def _public_viewer_url(self):
         """API proxy route that serves Steel's debug viewer HTML with the cast WS rewritten."""
         try:
-            from urllib.parse import urlparse
             public = urlparse(STEEL_PUBLIC_URL)
             host = public.hostname or "153.92.208.112"
             return f"http://{host}:8001/api/v1/dashboard/browser/viewer"
@@ -352,7 +468,6 @@ class BrowserSession:
         if not viewer_url:
             return viewer_url
         try:
-            from urllib.parse import urlparse, urlunparse
             parsed = urlparse(viewer_url)
             public = urlparse(STEEL_PUBLIC_URL)
             host = public.hostname or parsed.hostname
@@ -367,7 +482,6 @@ class BrowserSession:
         if not url:
             return url
         try:
-            from urllib.parse import urlparse, urlunparse
             parsed = urlparse(url)
             base = urlparse(STEEL_BASE_URL)
             if parsed.hostname not in ("localhost", "127.0.0.1", "0.0.0.0") and not STEEL_BASE_URL:
@@ -667,6 +781,9 @@ class BrowserSession:
                 except Exception:
                     pass
             if self.backend == "steel" and self.steel_session_id:
+                if self.error_watcher:
+                    self.error_watcher.stop()
+                    self.error_watcher = None
                 if self.cdp:
                     self.cdp.close()
                     self.cdp = None
