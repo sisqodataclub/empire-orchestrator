@@ -74,6 +74,7 @@ from .gmail_tools import (
 from .ast_inspector_tool import ast_inspector
 
 from .internet_search_tool import internet_search
+from .web_tools import web_fetch
 
 from .container_logs_tool import (
     list_containers,
@@ -146,6 +147,7 @@ __all__ = [
     # AST + Search
     "ast_inspector",
     "internet_search",
+    "web_fetch",
     # Container logs
     "list_containers",
     "read_container_logs",
