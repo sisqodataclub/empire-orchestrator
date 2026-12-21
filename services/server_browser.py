@@ -82,6 +82,7 @@ class SteelCDP:
         self.session_id = None
         self._next_id = 0
         self._lock = threading.Lock()
+        self._bad_responses = {}
 
     def connect(self):
         import websocket  # websocket-client
@@ -130,12 +131,84 @@ class SteelCDP:
                 except Exception:
                     continue
                 if msg.get("id") != msg_id:
+                    self._record_net_event(msg)
                     continue  # event or unrelated reply
                 if "error" in msg:
                     err = msg["error"]
                     raise _CDPError(err.get("message") if isinstance(err, dict) else str(err))
                 return msg.get("result", {})
             raise _CDPError(f"CDP command {method} timed out")
+
+    _SAFE_HDRS = ("server", "content-type", "cf-ray")
+    _SAFE_HDR_PREFIXES = ("x-akamai-", "x-edge-")
+    _LOG_CT = ("text/html", "application/json", "text/plain")
+
+    def _record_net_event(self, msg):
+        """Record requestId/status/content-type for 4xx/5xx document or XHR responses."""
+        try:
+            if msg.get("method") != "Network.responseReceived":
+                return
+            params = msg.get("params") or {}
+            resp = params.get("response") or {}
+            status = int(resp.get("status") or 0)
+            if status < 400:
+                return
+            rtype = params.get("type") or ""
+            if rtype not in ("Document", "XHR", "Fetch"):
+                return
+            rid = params.get("requestId")
+            if not rid:
+                return
+            headers = {k.lower(): v for k, v in (resp.get("headers") or {}).items()}
+            ct = (headers.get("content-type") or "").split(";")[0].strip().lower()
+            self._bad_responses[rid] = {
+                "status": status,
+                "ct": ct,
+                "url": resp.get("url") or "",
+                "headers": headers,
+            }
+        except Exception:
+            pass
+
+    def _log_bad_response(self, url_hint=None):
+        """Fetch + log body/headers for recorded 4xx/5xx responses. Safe, best-effort."""
+        for rid, info in list(self._bad_responses.items()):
+            try:
+                status = info.get("status")
+                ct = info.get("ct") or ""
+                headers = info.get("headers") or {}
+                safe = {}
+                for k, v in headers.items():
+                    if k in self._SAFE_HDRS or any(k.startswith(p) for p in self._SAFE_HDR_PREFIXES):
+                        safe[k] = v
+                body_txt = ""
+                if any(ct.startswith(p) for p in self._LOG_CT):
+                    try:
+                        res = self._send("Network.getResponseBody", {"requestId": rid}, timeout=10)
+                        body = res.get("body") or ""
+                        if res.get("base64Encoded"):
+                            try:
+                                import base64 as _b64
+                                body = _b64.b64decode(body).decode("utf-8", "replace")
+                            except Exception:
+                                body = "<binary>"
+                        body_txt = body[:800]
+                    except Exception as exc:
+                        body_txt = f"<body-unavailable: {exc}>"
+                host = ""
+                try:
+                    from urllib.parse import urlparse
+                    host = urlparse(info.get("url") or (url_hint or "")).hostname or ""
+                except Exception:
+                    pass
+                hdr_str = " ".join(f"{k}={v}" for k, v in safe.items())
+                logger.warning(
+                    "[%s %s] status=%s ct=%s %s body[:800]=%s",
+                    host or "unknown", status, status, ct, hdr_str, body_txt,
+                )
+            except Exception:
+                pass
+        self._bad_responses.clear()
 
     # -- high level helpers ------------------------------------------------
     def navigate(self, url, timeout=None):
@@ -144,6 +217,7 @@ class SteelCDP:
             raise _CDPError(f"Navigation to {url} failed: {res['errorText']}")
         # Best-effort wait for load event.
         self._wait_loaded(timeout or 30000)
+        self._log_bad_response(url_hint=url)
         return res
 
     def _wait_loaded(self, timeout_ms):
