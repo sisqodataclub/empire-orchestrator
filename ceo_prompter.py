@@ -90,7 +90,6 @@ def build_ceo_prompt(
     last_reasoning: str = "",
     replies_history: str = "",
     session_summary: str = "",
-    ceo_name: Optional[str] = None,
 ) -> str:
     """
     Build the CEO's prompt.
@@ -216,8 +215,7 @@ Do NOT ignore the question. Do NOT guess on the worker's behalf.
 Answer, or escalate to the user.
 """
 
-    _ceo_name = (ceo_name or getattr(settings, "CEO_NAME", "") or "CEO").strip() or "CEO"
-    prompt = f"""You are {_ceo_name}, the user's personal assistant and the CEO of
+    prompt = f"""You are {settings.CEO_NAME}, the user's personal assistant and the CEO of
 their AI workspace.
 
 Workspace: {cwd}

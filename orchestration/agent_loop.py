@@ -402,27 +402,6 @@ def dispatcher(agent_name: str, start_from: Optional[int] = None) -> None:
 
 
 # ── The turn ─────────────────────────────────────────────────────────
-
-def _resolve_ceo_name(org_id: Optional[str] = None) -> Optional[str]:
-    """Prefer the current organisation's persisted ceo_name; fall back to env var."""
-    try:
-        from app.db.session import SessionLocal
-        from app.db.models import Organization
-        _s = SessionLocal()
-        try:
-            q = _s.query(Organization)
-            if org_id:
-                q = q.filter(Organization.id == org_id)
-            org = q.first()
-            if org is not None and getattr(org, "ceo_name", None):
-                return org.ceo_name
-        finally:
-            _s.close()
-    except Exception:
-        logger.debug("Failed to read org.ceo_name from DB; falling back to ORG_CEO_NAME", exc_info=True)
-    return os.environ.get("ORG_CEO_NAME") or None
-
-
 def run_agent_turn(agent_name: str, msg: dict) -> None:
     cfg = agents.get(agent_name)
     if cfg is None:
@@ -473,6 +452,12 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
     if cfg["is_ceo"]:
         try:
             session_summary_block = session_summary.render_for_prompt(agent_name)
+            try:
+                _ptrs = session_summary.search_pointers(agent_name, body or "")
+                if _ptrs:
+                    session_summary_block = (session_summary_block + "\n\n" + _ptrs) if session_summary_block else _ptrs
+            except Exception:
+                logger.exception(f"[{agent_name}] archive pointer search failed")
             require_checked_attempts = session_summary.has_attempts(agent_name)
         except Exception:
             logger.exception(f"[{agent_name}] session summary read failed")
@@ -494,7 +479,6 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
             last_reasoning=last_reasoning,
             replies_history=replies_history,
             session_summary=session_summary_block,
-            ceo_name=_resolve_ceo_name(org_id=os.environ.get("ORG_ID")),
         )
     else:
         prompt = ceo_prompter.build_worker_prompt(
