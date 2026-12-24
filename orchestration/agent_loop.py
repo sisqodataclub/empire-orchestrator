@@ -402,7 +402,6 @@ def dispatcher(agent_name: str, start_from: Optional[int] = None) -> None:
 
 
 # ── The turn ─────────────────────────────────────────────────────────
-
 def _resolve_ceo_name(org_id: Optional[str] = None) -> Optional[str]:
     """Prefer the current organisation's persisted ceo_name; fall back to env var."""
     try:
@@ -473,6 +472,12 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
     if cfg["is_ceo"]:
         try:
             session_summary_block = session_summary.render_for_prompt(agent_name)
+            try:
+                _ptrs = session_summary.search_pointers(agent_name, body or "")
+                if _ptrs:
+                    session_summary_block = (session_summary_block + "\n\n" + _ptrs) if session_summary_block else _ptrs
+            except Exception:
+                logger.exception(f"[{agent_name}] archive pointer search failed")
             require_checked_attempts = session_summary.has_attempts(agent_name)
         except Exception:
             logger.exception(f"[{agent_name}] session summary read failed")
