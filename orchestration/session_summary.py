@@ -393,12 +393,48 @@ _STOPWORDS = {
 }
 
 
+# Light suffix trimming so 'deploy' matches deployed/deploying/deployment etc.
+_STEM_SUFFIXES = ("ments", "ment", "ings", "ing", "ions", "ion", "ers", "er", "ed", "es", "s")
+
+# Small synonym map for near-miss phrasing. Applied at keyword extraction
+# time so both indexing and querying normalise to the same canonical term.
+_SYNONYMS = {
+    "release": "deploy", "released": "deploy", "releases": "deploy",
+    "ship": "deploy", "shipped": "deploy", "shipping": "deploy",
+    "launch": "deploy", "launched": "deploy", "rollout": "deploy",
+    "bug": "error", "bugs": "error", "failure": "error",
+    "fail": "error", "failed": "error", "failing": "error",
+    "crash": "error", "crashed": "error", "exception": "error",
+    "defect": "error", "issue": "error",
+}
+
+
+def _stem(token: str) -> str:
+    """Cheap suffix trimmer — enough for deploy/deployed/deployment style matches."""
+    t = token
+    if len(t) > 5:
+        for suf in _STEM_SUFFIXES:
+            if t.endswith(suf) and len(t) - len(suf) >= 3:
+                t = t[: -len(suf)]
+                break
+    return t
+
+
+def _canonical(token: str) -> str:
+    """Normalise a token: synonym map first, then light stem."""
+    t = _SYNONYMS.get(token, token)
+    return _stem(t)
+
+
 def _extract_keywords(text: str, cap: int = 30) -> list:
     tokens = re.findall(r"[a-z0-9][a-z0-9_-]{2,}", (text or "").lower())
     tokens = [t for t in tokens if t not in _STOPWORDS]
     freq = {}
     for t in tokens:
-        freq[t] = freq.get(t, 0) + 1
+        c = _canonical(t)
+        if c in _STOPWORDS or len(c) < 2:
+            continue
+        freq[c] = freq.get(c, 0) + 1
     ranked = sorted(freq.items(), key=lambda kv: (-kv[1], kv[0]))
     return [t for t, _ in ranked[:cap]]
 
