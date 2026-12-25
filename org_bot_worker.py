@@ -89,25 +89,14 @@ for noisy in (
 import gm                                              # noqa: E402
 from orchestration import inbox as inbox_mod           # noqa: E402
 
-# ── Assignments wiring (Agents as Staff, phase 2) ─────────────────────
+# ── Assignments wiring (Agents as Staff, phase 2) ────────────────────
 # The live worker's authoritative civilization dir is the workspace
 # ai_civilization dir (cwd after chdir above), not /app/ai_civilization.
-# Point AssignmentStore at <workspace>/ai_civilization/assignments.db so
-# assignments created via the API are visible to this worker.
-from orchestration.assignments import AssignmentStore  # noqa: E402
-from orchestration import agent_loop as _agent_loop     # noqa: E402
-
-ASSIGNMENTS_DB = os.path.join(ORG_WORKSPACE, "ai_civilization", "assignments.db")
-_assignment_store = AssignmentStore(ASSIGNMENTS_DB)
-# agent_loop._assignment_store is a FUNCTION that returns a store.
-# Point it at the workspace DB by making the returned store ours.
-def _workspace_assignment_store():
-    return _assignment_store
-try:
-    _agent_loop._assignment_store = _workspace_assignment_store
-except Exception:
-    pass
-logger.info(f"assignments wired: {ASSIGNMENTS_DB}")
+# orchestration.agent_loop._assignment_store() already honours
+# CIVILIZATION_DIR, so point it there before agent_loop is imported.
+ASSIGNMENTS_DIR = os.path.join(ORG_WORKSPACE, "ai_civilization")
+os.environ["CIVILIZATION_DIR"] = ASSIGNMENTS_DIR
+logger.info(f"assignments dir wired: {ASSIGNMENTS_DIR}")
 
 
 # gm.py has already:
