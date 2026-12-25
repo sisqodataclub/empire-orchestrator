@@ -99,9 +99,12 @@ from orchestration import agent_loop as _agent_loop     # noqa: E402
 
 ASSIGNMENTS_DB = os.path.join(ORG_WORKSPACE, "ai_civilization", "assignments.db")
 _assignment_store = AssignmentStore(ASSIGNMENTS_DB)
-# Make the store visible to agent_loop (which reads _assignment_store).
+# agent_loop._assignment_store is a FUNCTION that returns a store.
+# Point it at the workspace DB by making the returned store ours.
+def _workspace_assignment_store():
+    return _assignment_store
 try:
-    _agent_loop._assignment_store = _assignment_store
+    _agent_loop._assignment_store = _workspace_assignment_store
 except Exception:
     pass
 logger.info(f"assignments wired: {ASSIGNMENTS_DB}")
