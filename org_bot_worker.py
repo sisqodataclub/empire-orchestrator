@@ -89,6 +89,16 @@ for noisy in (
 import gm                                              # noqa: E402
 from orchestration import inbox as inbox_mod           # noqa: E402
 
+# ── Assignments wiring (Agents as Staff, phase 2) ────────────────────
+# The live worker's authoritative civilization dir is the workspace
+# ai_civilization dir (cwd after chdir above), not /app/ai_civilization.
+# orchestration.agent_loop._assignment_store() already honours
+# CIVILIZATION_DIR, so point it there before agent_loop is imported.
+ASSIGNMENTS_DIR = os.path.join(ORG_WORKSPACE, "ai_civilization")
+os.environ["CIVILIZATION_DIR"] = ASSIGNMENTS_DIR
+logger.info(f"assignments dir wired: {ASSIGNMENTS_DIR}")
+
+
 # gm.py has already:
 #   • created the CEO dispatcher thread
 #   • registered the CEO in the agent registry
