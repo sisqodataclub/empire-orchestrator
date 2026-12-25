@@ -468,7 +468,7 @@ def get_agent_workspace_view(agent_role: str) -> dict:
 
 
 def _render_assignments_block(agent_role: str, subject: str = "") -> str:
-    """Render standing assignments + workspace view for the prompt.""""
+    """Render standing assignments + workspace view for the prompt."""
     view = get_agent_workspace_view(agent_role)
     store = _assignment_store()
     on_demand = []
@@ -499,8 +499,7 @@ def _render_assignments_block(agent_role: str, subject: str = "") -> str:
         lines.append("Recent assignment runs:")
         for h in view["recent_history"][-5:]:
             lines.append(f"  • [{h['status']}] {h['run_at']} — {(h['result'] or '')[:120]}")
-    return "
-".join(lines)
+    return "\n".join(lines)
 
 
 def _record_assignment_run(agent_role: str, status: str, result: str = "", files_touched=None) -> None:
@@ -608,9 +607,7 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
             replies_history=replies_history,
         )
         if _assign_block:
-            prompt = _assign_block + "
-
-" + prompt
+            prompt = _assign_block + "\n\n" + prompt
 
     failure_counts: dict = {}
     tools_called_this_turn = 0
