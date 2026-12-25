@@ -1,7 +1,10 @@
 # llm.py
 import os
 import time
+import logging
 from openai import OpenAI
+
+logger = logging.getLogger(__name__)
 
 class NativeLLM:
     def __init__(self, api_key, base_url="https://api.deepseek.com", model="deepseek-chat", temperature=0.7):
@@ -19,6 +22,25 @@ class NativeLLM:
                     temperature=self.temperature,
                     timeout=timeout_secs,
                 )
+                try:
+                    usage = getattr(response, 'usage', None)
+                    if usage is not None:
+                        pt = getattr(usage, 'prompt_tokens', None)
+                        hit = getattr(usage, 'prompt_cache_hit_tokens', None)
+                        miss = getattr(usage, 'prompt_cache_miss_tokens', None)
+                        if hit is None or miss is None:
+                            details = getattr(usage, 'prompt_tokens_details', None)
+                            if details is not None:
+                                if hit is None:
+                                    hit = getattr(details, 'cached_tokens', None)
+                                if miss is None and pt is not None and hit is not None:
+                                    miss = pt - hit
+                        logger.info(
+                            'llm cache: model=%s prompt_tokens=%s cache_hit_tokens=%s cache_miss_tokens=%s',
+                            self.model, pt, hit, miss,
+                        )
+                except Exception:
+                    pass
                 return response.choices[0].message.content
             except Exception as e:
                 last_err = e

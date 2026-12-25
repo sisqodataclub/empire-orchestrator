@@ -220,10 +220,6 @@ Answer, or escalate to the user.
     prompt = f"""You are {_ceo_name}, the user's personal assistant and the CEO of
 their AI workspace.
 
-Workspace: {cwd}
-Thread:    {thread_id}
-Time:      {datetime.now().strftime("%Y-%m-%d %H:%M")}
-
 ━━━ YOUR WORKSPACE ━━━
 Your workspace root is:
   {cwd}
@@ -842,6 +838,11 @@ Reply with ONE JSON object. No markdown outside it.
     //   {{"report": "..."}}
   }}
 }}
+
+━━━ CURRENT CALL CONTEXT ━━━
+Workspace: {cwd}
+Thread:    {thread_id}
+Time:      {datetime.now().strftime("%Y-%m-%d %H:%M")}
 """
     return prompt
 
@@ -892,10 +893,6 @@ above.
 
     prompt = f"""You are {role}, a specialist agent working for the CEO of
 the user's AI workspace.
-
-Workspace: {cwd}
-Thread:    {thread_id}
-Time:      {datetime.now().strftime("%Y-%m-%d %H:%M")}
 
 ━━━ YOUR INSTRUCTION ━━━
 {instruction.strip()}
@@ -1118,6 +1115,11 @@ Reply with ONE JSON object. No markdown outside it.
     //   {{"report": "..."}}
   }}
 }}
+
+━━━ CURRENT CALL CONTEXT ━━━
+Workspace: {cwd}
+Thread:    {thread_id}
+Time:      {datetime.now().strftime("%Y-%m-%d %H:%M")}
 """
     return prompt
 
