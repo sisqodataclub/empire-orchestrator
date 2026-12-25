@@ -100,6 +100,7 @@ from typing import Any, Optional
 import empire_tools
 from orchestration import agents, inbox, messenger, conversations
 from orchestration import session_summary
+from orchestration import assignments as _assignments_mod
 from orchestration.police import edit_journal
 from orchestration.turn_ledger import TurnLedger
 from orchestration.reply_contract import ClaimedAction, validate as validate_reply
@@ -422,6 +423,99 @@ def _resolve_ceo_name(org_id: Optional[str] = None) -> Optional[str]:
     return os.environ.get("ORG_CEO_NAME") or None
 
 
+# ── Agents as Staff: assignments + workspace view ────────────────────
+
+def _assignment_store():
+    """Best-effort AssignmentStore pointing at the shared DB."""
+    try:
+        from orchestration.assignments import AssignmentStore
+        base = os.environ.get("CIVILIZATION_DIR") or os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ai_civilization")
+        db = os.path.join(base, "assignments.db")
+        sched = os.path.join(base, "scheduler.db")
+        return AssignmentStore(db, scheduler_db_path=sched if os.path.exists(sched) else None)
+    except Exception:
+        logger.debug("assignment store unavailable", exc_info=True)
+        return None
+
+
+def get_agent_workspace_view(agent_role: str) -> dict:
+    """Per-agent inbox/workspace view: assignments, recent history, files touched."""
+    store = _assignment_store()
+    if store is None:
+        return {"agent_role": agent_role, "assignments": [], "files_touched": [], "recent_history": []}
+    out = {"agent_role": agent_role, "assignments": [], "files_touched": [], "recent_history": []}
+    seen_files = []
+    try:
+        for a in store.list_for_agent(agent_role):
+            out["assignments"].append({
+                "id": a.id, "title": a.title, "trigger_type": a.trigger_type,
+                "status": a.status, "description": a.description,
+            })
+            for h in (a.history or [])[-5:]:
+                out["recent_history"].append({
+                    "assignment_id": a.id, "run_at": h.get("run_at"),
+                    "status": h.get("status"), "result": (h.get("result") or "")[:300],
+                })
+                for f in (h.get("files_touched") or []):
+                    if f not in seen_files:
+                        seen_files.append(f)
+    except Exception:
+        logger.debug("workspace view build failed", exc_info=True)
+    out["files_touched"] = seen_files
+    out["recent_history"] = out["recent_history"][-20:]
+    return out
+
+
+def _render_assignments_block(agent_role: str, subject: str = "") -> str:
+    """Render standing assignments + workspace view for the prompt.""""
+    view = get_agent_workspace_view(agent_role)
+    store = _assignment_store()
+    on_demand = []
+    if store is not None:
+        try:
+            on_demand = [a.to_dict() for a in store.match_on_demand(agent_role, subject)]
+        except Exception:
+            logger.debug("match_on_demand failed", exc_info=True)
+    if not view.get("assignments") and not on_demand:
+        return ""
+    lines = ["━━━ YOUR STANDING ASSIGNMENTS ━━━"]
+    for a in view.get("assignments", []):
+        lines.append(f"  • [#{a['id']}] {a['title']} ({a['trigger_type']}, {a['status']})")
+        if a.get("description"):
+            lines.append(f"      {a['description'][:200]}")
+    if on_demand:
+        lines.append("")
+        lines.append("On-demand assignments matched by this message:")
+        for a in on_demand:
+            lines.append(f"  • [#{a.get('id')}] {a.get('title')} (on-demand)")
+    if view.get("files_touched"):
+        lines.append("")
+        lines.append("Files you have touched (from assignment history):")
+        for f in view["files_touched"][-15:]:
+            lines.append(f"  • {f}")
+    if view.get("recent_history"):
+        lines.append("")
+        lines.append("Recent assignment runs:")
+        for h in view["recent_history"][-5:]:
+            lines.append(f"  • [{h['status']}] {h['run_at']} — {(h['result'] or '')[:120]}")
+    return "
+".join(lines)
+
+
+def _record_assignment_run(agent_role: str, status: str, result: str = "", files_touched=None) -> None:
+    """Record the finished run against matching assignments for this agent."""
+    store = _assignment_store()
+    if store is None:
+        return
+    try:
+        for a in store.list_for_agent(agent_role):
+            if a.trigger_type in ("scheduled", "on-demand"):
+                store.record_run(a.id, status, result=result, files_touched=files_touched or [])
+    except Exception:
+        logger.debug("record_run failed", exc_info=True)
+
+
 def run_agent_turn(agent_name: str, msg: dict) -> None:
     cfg = agents.get(agent_name)
     if cfg is None:
@@ -502,6 +596,7 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
             ceo_name=_resolve_ceo_name(org_id=os.environ.get("ORG_ID")),
         )
     else:
+        _assign_block = _render_assignments_block(agent_name, subject=body[:200])
         prompt = ceo_prompter.build_worker_prompt(
             role=cfg["role"],
             instruction=body,
@@ -512,6 +607,10 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
             tool_history=tool_history,
             replies_history=replies_history,
         )
+        if _assign_block:
+            prompt = _assign_block + "
+
+" + prompt
 
     failure_counts: dict = {}
     tools_called_this_turn = 0
@@ -827,6 +926,10 @@ def run_agent_turn(agent_name: str, msg: dict) -> None:
             )
             log_tool_event(agent_name, "reply", f"to={target}")
             logger.info(f"[{agent_name}] -> {target}: {reply_body[:120]}")
+            try:
+                _record_assignment_run(agent_name, "done", result=reply_body[:500])
+            except Exception:
+                logger.debug("assignment record failed", exc_info=True)
             return
 
         # ── ASK_CEO ──────────────────────────────────────────────────
