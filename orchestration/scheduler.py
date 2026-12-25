@@ -123,6 +123,7 @@ class TaskScheduler:
                 mission_text,
                 thread_id=task.get('thread_id') or self.thread_id
             )
+            self.db.mark_task_completed(task['id'])
             print(f"✅ CEO wake task #{task['id']} triggered.", flush=True)
         except Exception as e:
             print(f"❌ Failed to start mission for task #{task['id']}: {e}", flush=True)
@@ -135,19 +136,24 @@ class TaskScheduler:
         instruction = task.get('agent_instruction', task.get('description', ''))
         mission_text = (
             f"[SCHEDULED_TASK_ID:{task['id']}]\n"
-            f"AGENT_WAKE task. You must delegate this entire task to the {agent_role} agent.\n"
-            f"Task: {instruction}\n"
-            f"After delegation, immediately call FINISH. Do not perform any other actions."
+            f"STANDING JOB fired. Do this work now and reply to the CEO with the result.\n"
+            f"Task: {instruction}"
         )
         try:
-            from gm import start_chat_mission
-            start_chat_mission(
-                mission_text,
-                thread_id=task.get('thread_id') or self.thread_id
-            )
-            print(f"✅ Agent wake task #{task['id']} triggered for {agent_role}.", flush=True)
+            target = (agent_role or task.get('thread_id') or '').strip()
+            if not target:
+                raise ValueError("AGENT_WAKE task has no agent_role/thread_id")
+            if not target.startswith("worker_") and target != "ceo":
+                target = "worker_" + target.replace(" ", "_").lower()
+            from orchestration import inbox, agents
+            row_id = inbox.send(thread=target, sender="ceo", body=mission_text)
+            if target != "ceo":
+                agents.ensure_worker(target)
+                agents.ensure_dispatcher(target, start_from=(row_id - 1) if isinstance(row_id, int) else None)
+            self.db.mark_task_completed(task['id'])
+            print(f"✅ Agent wake task #{task['id']} delivered to {target} (msg={row_id}).", flush=True)
         except Exception as e:
-            print(f"❌ Failed to start agent wake mission #{task['id']}: {e}", flush=True)
+            print(f"❌ Failed to deliver agent wake task #{task['id']}: {e}", flush=True)
             self.db.mark_task_failed(task['id'], str(e))
 
     # ---------- Notify User ----------
@@ -167,6 +173,7 @@ class TaskScheduler:
                 mission_text,
                 thread_id=task.get('thread_id') or self.thread_id
             )
+            self.db.mark_task_completed(task['id'])
             print(f"✅ Notify user task #{task['id']} triggered.", flush=True)
         except Exception as e:
             print(f"❌ Failed to start notify mission #{task['id']}: {e}", flush=True)
