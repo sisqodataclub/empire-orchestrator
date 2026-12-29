@@ -1053,6 +1053,161 @@ async def server_browser_viewer_proxy():
     return HTMLResponse(content=html)
 
 
+# -------- Mail credentials (encrypted store) --------
+import base64 as _b64
+import hashlib as _hashlib
+import importlib as _importlib
+
+
+def _get_secrets_manager(tenant_root: Path):
+    """Return the shared SecretsManager for a tenant workspace.
+
+    Reuses orchestration/secrets_manager.py (Fernet-encrypted JSON at
+    <tenant_root>/secrets.enc.json). The key is derived from ORG_API_KEY
+    the same way orchestration/active_task.py does it, so the dashboard
+    and the agent runtime read/write the same encrypted file.
+    """
+    from cryptography.fernet import Fernet  # noqa: F401 (ensures dep present)
+    sm_mod = _importlib.import_module("orchestration.secrets_manager")
+    org_api_key = os.getenv("ORG_API_KEY")
+    if org_api_key:
+        key = _b64.urlsafe_b64encode(
+            _hashlib.sha256(org_api_key.encode()).digest()
+        )
+    else:
+        # Fallback: derive from a stable per-tenant secret so we don't
+        # generate a fresh key on every request (which would make the
+        # encrypted file unreadable across restarts).
+        key = _b64.urlsafe_b64encode(
+            _hashlib.sha256(f"sisqodataclub:{tenant_root}".encode()).digest()
+        )
+    return sm_mod.SecretsManager(str(tenant_root), key.decode())
+
+
+# Keys we manage for mail login. Aliases map to the env-var naming
+# convention already used by tools/gmail_tools.py (MAIL_<ALIAS>_EMAIL /
+# MAIL_<ALIAS>_PASSWORD, plus the default SMTP_EMAIL / SMTP_PASSWORD).
+_MAIL_KEY_DEFAULT_EMAIL = "SMTP_EMAIL"
+_MAIL_KEY_DEFAULT_PASSWORD = "SMTP_PASSWORD"
+
+
+def _mask_secret(value: str) -> str:
+    """Never return a password in plaintext."""
+    if not value:
+        return ""
+    if len(value) <= 4:
+        return "*" * len(value)
+    return value[:2] + ("*" * (len(value) - 4)) + value[-2:]
+
+
+def _migrate_env_mail_credentials(sm) -> None:
+    """On first run, copy mail credentials from env into the store.
+
+    Idempotent: only fills keys that are not already present in the
+    encrypted store, so a value updated via the dashboard is never
+    overwritten by a stale env var on restart.
+    """
+    existing = sm.load() or {}
+    candidates = {
+        _MAIL_KEY_DEFAULT_EMAIL: os.getenv("SMTP_EMAIL"),
+        _MAIL_KEY_DEFAULT_PASSWORD: os.getenv("SMTP_PASSWORD"),
+        "SMTP_SERVER": os.getenv("SMTP_SERVER"),
+        "SMTP_PORT": os.getenv("SMTP_PORT"),
+        "DEFAULT_FROM_EMAIL": os.getenv("DEFAULT_FROM_EMAIL"),
+    }
+    # Also migrate any MAIL_<ALIAS>_EMAIL / MAIL_<ALIAS>_PASSWORD pairs.
+    for env_key, env_val in os.environ.items():
+        if env_key.startswith("MAIL_") and (
+            env_key.endswith("_EMAIL") or env_key.endswith("_PASSWORD")
+        ):
+            candidates[env_key] = env_val
+    changed = False
+    for k, v in candidates.items():
+        if v and k not in existing:
+            existing[k] = v
+            changed = True
+    if changed:
+        sm.save(existing)
+
+
+def _mail_credentials_snapshot(sm) -> dict:
+    """Build the GET response — password always masked."""
+    data = sm.load() or {}
+    email = data.get(_MAIL_KEY_DEFAULT_EMAIL, "")
+    password = data.get(_MAIL_KEY_DEFAULT_PASSWORD, "")
+    aliases = []
+    seen = set()
+    for k in data:
+        if k.startswith("MAIL_") and k.endswith("_EMAIL"):
+            alias = k[len("MAIL_"):-len("_EMAIL")].lower()
+            if alias in seen:
+                continue
+            seen.add(alias)
+            aliases.append({
+                "alias": alias,
+                "email": data.get(k, ""),
+                "password_masked": _mask_secret(
+                    data.get(f"MAIL_{alias.upper()}_PASSWORD", "")
+                ),
+                "has_password": bool(
+                    data.get(f"MAIL_{alias.upper()}_PASSWORD", "")
+                ),
+            })
+    return {
+        "email": email,
+        "password_masked": _mask_secret(password),
+        "has_password": bool(password),
+        "smtp_server": data.get("SMTP_SERVER", ""),
+        "smtp_port": data.get("SMTP_PORT", ""),
+        "default_from_email": data.get("DEFAULT_FROM_EMAIL", ""),
+        "aliases": aliases,
+        "store": "secrets.enc.json",
+    }
+
+
+class MailCredentialsRequest(BaseModel):
+    email: str | None = None
+    password: str | None = None
+    smtp_server: str | None = None
+    smtp_port: str | None = None
+    default_from_email: str | None = None
+
+
+@router.get("/dashboard/mail-credentials")
+async def get_mail_credentials(org: Organization = Depends(get_current_org)):
+    """Read current mail login status. Password is ALWAYS masked."""
+    tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
+    sm = _get_secrets_manager(tenant_root)
+    _migrate_env_mail_credentials(sm)
+    return _mail_credentials_snapshot(sm)
+
+
+@router.put("/dashboard/mail-credentials")
+@router.post("/dashboard/mail-credentials")
+async def set_mail_credentials(
+    req: MailCredentialsRequest,
+    org: Organization = Depends(get_current_org),
+):
+    """Set or update mail credentials in the encrypted store."""
+    tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
+    sm = _get_secrets_manager(tenant_root)
+    _migrate_env_mail_credentials(sm)
+    data = sm.load() or {}
+    if req.email is not None and req.email.strip():
+        data[_MAIL_KEY_DEFAULT_EMAIL] = req.email.strip()
+    if req.password is not None and req.password != "":
+        # Empty string means "leave existing password alone".
+        data[_MAIL_KEY_DEFAULT_PASSWORD] = req.password
+    if req.smtp_server is not None:
+        data["SMTP_SERVER"] = req.smtp_server.strip()
+    if req.smtp_port is not None:
+        data["SMTP_PORT"] = req.smtp_port.strip()
+    if req.default_from_email is not None:
+        data["DEFAULT_FROM_EMAIL"] = req.default_from_email.strip()
+    sm.save(data)
+    return _mail_credentials_snapshot(sm)
+
+
 # -------- Load HTML template from file --------
 TEMPLATE_PATH = Path(__file__).parent.parent / "templates" / "dashboard.html"
 if TEMPLATE_PATH.exists():

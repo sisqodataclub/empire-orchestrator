@@ -643,6 +643,35 @@
         </div>
         </div>
 
+        <!-- Mail Credentials -->
+        <div class="section">
+            <h2>📧 Mail Credentials</h2>
+            <div class="form-group">
+                <label for="mailEmail">Email Address (SMTP login)</label>
+                <input type="text" id="mailEmail" placeholder="you@yourdomain.com">
+            </div>
+            <div class="form-group">
+                <label for="mailPassword">Email Password / App Password</label>
+                <input type="password" id="mailPassword" placeholder="••••••••••" autocomplete="new-password">
+            </div>
+            <div class="form-group">
+                <label for="mailSmtpServer">SMTP Server</label>
+                <input type="text" id="mailSmtpServer" placeholder="smtp.gmail.com">
+            </div>
+            <div class="form-group">
+                <label for="mailSmtpPort">SMTP Port</label>
+                <input type="number" id="mailSmtpPort" placeholder="587">
+            </div>
+            <div class="form-group">
+                <label for="mailDefaultFrom">Default From Email</label>
+                <input type="text" id="mailDefaultFrom" placeholder="you@yourdomain.com">
+            </div>
+            <div class="inline-flex">
+                <button class="btn btn-primary" id="saveMailBtn">💾 Save Mail Credentials</button>
+                <span id="mailSaveStatus" style="color:#8b949e; font-size:0.9rem;"></span>
+            </div>
+        </div>
+
         <!-- Manifest Editor -->
         <div class="section collapsed">
             <div class="section-header" onclick="toggleSection(this)"><h2>📄 Domain Manifest</h2><span class="chev">▼</span></div>
