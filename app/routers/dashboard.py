@@ -1,1 +1,1 @@
-__READ_FROM_LOCAL__
+__READ_FROM__/tmp/merged_dash.py
