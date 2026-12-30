@@ -670,6 +670,19 @@
                 <button class="btn btn-primary" id="saveMailBtn">💾 Save Mail Credentials</button>
                 <span id="mailSaveStatus" style="color:#8b949e; font-size:0.9rem;"></span>
             </div>
+            <h3 style="margin-top:1.2rem;">Saved Mail Accounts</h3>
+            <table id="mailAccountsTable" style="width:100%; border-collapse:collapse; font-size:0.9rem;">
+                <thead>
+                    <tr>
+                        <th style="text-align:left; padding:6px; border-bottom:1px solid #30363d;">Email</th>
+                        <th style="text-align:left; padding:6px; border-bottom:1px solid #30363d;">SMTP Host</th>
+                        <th style="text-align:left; padding:6px; border-bottom:1px solid #30363d;">Port</th>
+                    </tr>
+                </thead>
+                <tbody id="mailAccountsBody">
+                    <tr><td colspan="3" style="padding:6px; color:#8b949e;">Loading…</td></tr>
+                </tbody>
+            </table>
         </div>
 
         <!-- Manifest Editor -->
@@ -1823,7 +1836,32 @@
             initCookies();
             initCookieCapture();
             initServerBrowser();
+            loadMailAccounts();
         });
+
+        async function loadMailAccounts() {
+            const body = document.getElementById('mailAccountsBody');
+            if (!body) return;
+            try {
+                const resp = await fetch('/api/v1/dashboard/mail-credentials/list');
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const rows = await resp.json();
+                if (!Array.isArray(rows) || rows.length === 0) {
+                    body.innerHTML = '<tr><td colspan="3" style="padding:6px; color:#8b949e;">No saved mail accounts.</td></tr>';
+                    return;
+                }
+                body.innerHTML = rows.map(function(r) {
+                    const esc = function(s){ return String(s||'').replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); };
+                    return '<tr>' +
+                        '<td style="padding:6px; border-bottom:1px solid #21262d;">' + esc(r.email) + '</td>' +
+                        '<td style="padding:6px; border-bottom:1px solid #21262d;">' + esc(r.smtp_server) + '</td>' +
+                        '<td style="padding:6px; border-bottom:1px solid #21262d;">' + esc(r.smtp_port) + '</td>' +
+                        '</tr>';
+                }).join('');
+            } catch (e) {
+                body.innerHTML = '<tr><td colspan="3" style="padding:6px; color:#f85149;">Failed to load saved mail accounts.</td></tr>';
+            }
+        }
 
         window.addEventListener('resize', function() {
             if (fitAddon) {
