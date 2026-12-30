@@ -1133,6 +1133,52 @@
             }
         });
 
+        // -------- Save Mail Credentials --------
+        document.getElementById('saveMailBtn').addEventListener('click', async function() {
+            const btn = this;
+            const status = document.getElementById('mailSaveStatus');
+            const email = document.getElementById('mailEmail').value.trim();
+            const password = document.getElementById('mailPassword').value;
+            const smtp_server = document.getElementById('mailSmtpServer').value.trim();
+            const smtp_port = document.getElementById('mailSmtpPort').value.trim();
+            const default_from_email = document.getElementById('mailDefaultFrom').value.trim();
+            if (!email || !password) {
+                status.style.color = '#f85149';
+                status.textContent = '❌ Email and password are required.';
+                return;
+            }
+            btn.disabled = true;
+            status.style.color = '#8b949e';
+            status.textContent = '⏳ Saving...';
+            try {
+                const resp = await fetch('/api/v1/dashboard/mail-credentials', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        email: email,
+                        password: password,
+                        smtp_server: smtp_server,
+                        smtp_port: smtp_port,
+                        default_from_email: default_from_email
+                    })
+                });
+                if (!resp.ok) {
+                    let msg = 'HTTP ' + resp.status;
+                    try { const j = await resp.json(); if (j && (j.detail || j.message)) msg = j.detail || j.message; } catch(e) {}
+                    throw new Error(msg);
+                }
+                status.style.color = '#3fb950';
+                status.textContent = '✅ Saved!';
+                document.getElementById('mailPassword').value = '';
+                if (typeof loadMailAccounts === 'function') { await loadMailAccounts(); }
+            } catch (err) {
+                status.style.color = '#f85149';
+                status.textContent = '❌ Error: ' + (err && err.message ? err.message : String(err));
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
         // -------- Auto-refresh --------
         document.getElementById('refreshBtn').addEventListener('click', refreshDashboard);
 
