@@ -1165,6 +1165,37 @@ def _mail_credentials_snapshot(sm) -> dict:
     }
 
 
+@router.get("/dashboard/mail-credentials/list")
+async def list_mail_credentials(org: Organization = Depends(get_current_org)):
+    """Return a JSON array of saved mail accounts (no passwords)."""
+    tenant_root = Path(settings.WORKSPACE_ROOT) / f"org_{org.id}"
+    sm = _get_secrets_manager(tenant_root)
+    _migrate_env_mail_credentials(sm)
+    data = sm.load() or {}
+    accounts = []
+    default_email = data.get(_MAIL_KEY_DEFAULT_EMAIL, "")
+    if default_email:
+        accounts.append({
+            "email": default_email,
+            "smtp_server": data.get("SMTP_SERVER", ""),
+            "smtp_port": data.get("SMTP_PORT", ""),
+        })
+    for k in sorted(data):
+        if k.startswith("MAIL_") and k.endswith("_EMAIL"):
+            alias = k[len("MAIL_"):-len("_EMAIL")].lower()
+            if alias == "default":
+                continue
+            email = data.get(k, "")
+            if not email or email == default_email:
+                continue
+            accounts.append({
+                "email": email,
+                "smtp_server": data.get("SMTP_SERVER", ""),
+                "smtp_port": data.get("SMTP_PORT", ""),
+            })
+    return accounts
+
+
 class MailCredentialsRequest(BaseModel):
     email: str | None = None
     password: str | None = None
