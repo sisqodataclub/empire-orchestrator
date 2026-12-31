@@ -144,6 +144,74 @@ def _iter_store_accounts():
         return
 
 
+def _iter_store_creds():
+    """Yield (alias, email, password) for accounts saved in the tenant secrets store.
+
+    Same SecretsManager/tenant_root lookup as _iter_store_accounts, but also
+    returns the MAIL_<ALIAS>_PASSWORD value so the send path can authenticate.
+    """
+    try:
+        import base64 as _b64
+        import hashlib as _hashlib
+        import importlib as _importlib
+        from pathlib import Path as _Path
+        ws_root = os.getenv("WORKSPACE_ROOT")
+        org_id = os.getenv("ORG_ID")
+        if not ws_root or not org_id:
+            return
+        tenant_root = _Path(ws_root) / f"org_{org_id}"
+        sm_mod = _importlib.import_module("orchestration.secrets_manager")
+        org_api_key = os.getenv("ORG_API_KEY")
+        if org_api_key:
+            key = _b64.urlsafe_b64encode(
+                _hashlib.sha256(org_api_key.encode()).digest()
+            )
+        else:
+            key = _b64.urlsafe_b64encode(
+                _hashlib.sha256(f"sisqodataclub:{tenant_root}".encode()).digest()
+            )
+        sm = sm_mod.SecretsManager(str(tenant_root), key.decode())
+        data = sm.load() or {}
+        for k in sorted(data):
+            if k.startswith("MAIL_") and k.endswith("_EMAIL"):
+                alias = k[len("MAIL_"):-len("_EMAIL")].lower()
+                email_addr = data.get(k, "")
+                pw = data.get(f"MAIL_{alias.upper()}_PASSWORD", "")
+                if email_addr and pw:
+                    yield alias, email_addr, pw
+    except Exception:
+        return
+
+
+def _store_smtp_defaults():
+    """Return (SMTP_EMAIL, SMTP_PASSWORD) from the tenant secrets store."""
+    try:
+        import base64 as _b64
+        import hashlib as _hashlib
+        import importlib as _importlib
+        from pathlib import Path as _Path
+        ws_root = os.getenv("WORKSPACE_ROOT")
+        org_id = os.getenv("ORG_ID")
+        if not ws_root or not org_id:
+            return "", ""
+        tenant_root = _Path(ws_root) / f"org_{org_id}"
+        sm_mod = _importlib.import_module("orchestration.secrets_manager")
+        org_api_key = os.getenv("ORG_API_KEY")
+        if org_api_key:
+            key = _b64.urlsafe_b64encode(
+                _hashlib.sha256(org_api_key.encode()).digest()
+            )
+        else:
+            key = _b64.urlsafe_b64encode(
+                _hashlib.sha256(f"sisqodataclub:{tenant_root}".encode()).digest()
+            )
+        sm = sm_mod.SecretsManager(str(tenant_root), key.decode())
+        data = sm.load() or {}
+        return data.get("SMTP_EMAIL", ""), data.get("SMTP_PASSWORD", "")
+    except Exception:
+        return "", ""
+
+
 def _send_as_aliases():
     """Return the set of Send-As aliases (lowercased) from SMTP_SEND_AS."""
     raw = os.getenv("SMTP_SEND_AS", "") or ""
@@ -172,6 +240,10 @@ def _resolve_account(name: str = "") -> _MailAccount:
         user = os.getenv("SMTP_EMAIL")
         pwd = os.getenv("SMTP_PASSWORD")
         if not user or not pwd:
+            _su, _sp = _store_smtp_defaults()
+            user = user or _su
+            pwd = pwd or _sp
+        if not user or not pwd:
             raise ValueError(
                 "No SMTP_EMAIL / SMTP_PASSWORD configured and no "
                 "`account` argument given."
@@ -185,16 +257,26 @@ def _resolve_account(name: str = "") -> _MailAccount:
         pwd = os.getenv(prefix + "PASSWORD")
         if user and pwd:
             return _MailAccount(user, pwd, user, alias=lname)
+        for _a, _e, _p in _iter_store_creds():
+            if _a == lname:
+                return _MailAccount(_e, _p, _e, alias=lname)
         # Fall through to the "unknown" error below.
 
     # 3. Match against any MAIL_*_EMAIL
     for alias, email_addr, pwd in _iter_env_accounts():
         if email_addr.lower() == lname:
             return _MailAccount(email_addr, pwd, email_addr, alias=alias)
+    for alias, email_addr, pwd in _iter_store_creds():
+        if email_addr.lower() == lname:
+            return _MailAccount(email_addr, pwd, email_addr, alias=alias)
 
     # 4. Matches the default SMTP_EMAIL
     default_user = os.getenv("SMTP_EMAIL")
     default_pwd = os.getenv("SMTP_PASSWORD")
+    if not default_user or not default_pwd:
+        _su, _sp = _store_smtp_defaults()
+        default_user = default_user or _su
+        default_pwd = default_pwd or _sp
     if default_user and default_pwd and default_user.lower() == lname:
         return _MailAccount(default_user, default_pwd, default_user, alias="default")
 
@@ -207,7 +289,7 @@ def _resolve_account(name: str = "") -> _MailAccount:
             )
         return _MailAccount(default_user, default_pwd, raw, alias=lname)
 
-    known = sorted({a for a, _, _ in _iter_env_accounts()})
+    known = sorted({a for a, _, _ in _iter_env_accounts()} | {a for a, _, _ in _iter_store_creds()})
     raise ValueError(
         f"Unknown mail account '{raw}'. "
         f"Known aliases: {known or ['(none)']}. "
