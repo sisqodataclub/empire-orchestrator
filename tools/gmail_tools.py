@@ -106,6 +106,44 @@ def _iter_env_accounts():
         yield alias.lower(), os.environ[key], pw
 
 
+def _iter_store_accounts():
+    """Yield (alias, email) for accounts saved in the tenant secrets store.
+
+    Reads WORKSPACE_ROOT/org_<id>/secrets.enc.json via the shared
+    SecretsManager so the agent sees accounts saved from the dashboard.
+    """
+    try:
+        import base64 as _b64
+        import hashlib as _hashlib
+        import importlib as _importlib
+        from pathlib import Path as _Path
+        ws_root = os.getenv("WORKSPACE_ROOT")
+        org_id = os.getenv("ORG_ID")
+        if not ws_root or not org_id:
+            return
+        tenant_root = _Path(ws_root) / f"org_{org_id}"
+        sm_mod = _importlib.import_module("orchestration.secrets_manager")
+        org_api_key = os.getenv("ORG_API_KEY")
+        if org_api_key:
+            key = _b64.urlsafe_b64encode(
+                _hashlib.sha256(org_api_key.encode()).digest()
+            )
+        else:
+            key = _b64.urlsafe_b64encode(
+                _hashlib.sha256(f"sisqodataclub:{tenant_root}".encode()).digest()
+            )
+        sm = sm_mod.SecretsManager(str(tenant_root), key.decode())
+        data = sm.load() or {}
+        for k in sorted(data):
+            if k.startswith("MAIL_") and k.endswith("_EMAIL"):
+                alias = k[len("MAIL_"):-len("_EMAIL")].lower()
+                email_addr = data.get(k, "")
+                if email_addr:
+                    yield alias, email_addr
+    except Exception:
+        return
+
+
 def _send_as_aliases():
     """Return the set of Send-As aliases (lowercased) from SMTP_SEND_AS."""
     raw = os.getenv("SMTP_SEND_AS", "") or ""
@@ -401,6 +439,18 @@ def list_mail_accounts():
         lines.append(f"  • default → {default_email}")
 
     for alias, email_addr, _pwd in _iter_env_accounts():
+        lines.append(f"  • {alias} → {email_addr}")
+
+    # Also read accounts saved from the dashboard (tenant secrets store).
+    seen_emails = set()
+    if default_email:
+        seen_emails.add(default_email.lower())
+    for _a, _e, _p in _iter_env_accounts():
+        seen_emails.add(_e.lower())
+    for alias, email_addr in _iter_store_accounts():
+        if email_addr.lower() in seen_emails:
+            continue
+        seen_emails.add(email_addr.lower())
         lines.append(f"  • {alias} → {email_addr}")
 
     send_as = _send_as_aliases()

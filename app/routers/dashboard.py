@@ -1225,7 +1225,17 @@ async def set_mail_credentials(
     _migrate_env_mail_credentials(sm)
     data = sm.load() or {}
     if req.email is not None and req.email.strip():
-        data[_MAIL_KEY_DEFAULT_EMAIL] = req.email.strip()
+        email_val = req.email.strip()
+        data[_MAIL_KEY_DEFAULT_EMAIL] = email_val
+        # Also store per-account MAIL_<ALIAS>_EMAIL/PASSWORD keys so a
+        # save does not overwrite the previous default account. Alias is
+        # derived from the email local-part, uppercased, non-alnum -> _.
+        _local = email_val.split("@", 1)[0]
+        _alias = re.sub(r"[^A-Za-z0-9]", "_", _local).upper()
+        if _alias:
+            data[f"MAIL_{_alias}_EMAIL"] = email_val
+            if req.password is not None and req.password != "":
+                data[f"MAIL_{_alias}_PASSWORD"] = req.password
     if req.password is not None and req.password != "":
         # Empty string means "leave existing password alone".
         data[_MAIL_KEY_DEFAULT_PASSWORD] = req.password
