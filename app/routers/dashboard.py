@@ -1226,9 +1226,16 @@ async def set_mail_credentials(
     data = sm.load() or {}
     if req.email is not None and req.email.strip():
         email_val = req.email.strip()
-        data[_MAIL_KEY_DEFAULT_EMAIL] = email_val
-        # Also store per-account MAIL_<ALIAS>_EMAIL/PASSWORD keys so a
-        # save does not overwrite the previous default account. Alias is
+        # Determine whether this save is explicitly for the default account.
+        # Only then do we touch the single SMTP_EMAIL / SMTP_PASSWORD slot.
+        # Any other address is stored solely under its own
+        # MAIL_<ALIAS>_EMAIL / MAIL_<ALIAS>_PASSWORD keys so the previously
+        # saved default account is never wiped.
+        _current_default = (data.get(_MAIL_KEY_DEFAULT_EMAIL) or "").strip().lower()
+        _is_default = bool(_current_default) and email_val.lower() == _current_default
+        if _is_default:
+            data[_MAIL_KEY_DEFAULT_EMAIL] = email_val
+        # Always store per-account MAIL_<ALIAS>_EMAIL/PASSWORD keys. Alias is
         # derived from the email local-part, uppercased, non-alnum -> _.
         _local = email_val.split("@", 1)[0]
         _alias = re.sub(r"[^A-Za-z0-9]", "_", _local).upper()
@@ -1238,7 +1245,11 @@ async def set_mail_credentials(
                 data[f"MAIL_{_alias}_PASSWORD"] = req.password
     if req.password is not None and req.password != "":
         # Empty string means "leave existing password alone".
-        data[_MAIL_KEY_DEFAULT_PASSWORD] = req.password
+        if req.email is not None and req.email.strip():
+            _current_default2 = (data.get(_MAIL_KEY_DEFAULT_EMAIL) or "").strip().lower()
+            _is_default2 = bool(_current_default2) and req.email.strip().lower() == _current_default2
+            if _is_default2:
+                data[_MAIL_KEY_DEFAULT_PASSWORD] = req.password
     if req.smtp_server is not None:
         data["SMTP_SERVER"] = req.smtp_server.strip()
     if req.smtp_port is not None:
